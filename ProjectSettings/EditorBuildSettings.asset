@@ -4,5 +4,10 @@
 EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
-  m_Scenes: []
-  m_configObjects: {}
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Scenes/GVSJoystickDemo.unity
+    guid: 74e6e5249194e0f4dafe34ccdbb5fc18
+  m_configObjects:
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: d256318aafacd7340942f6acfec64b56, type: 2}
+    com.unity.xr.openxr.settings4: {fileID: 11400000, guid: 9060644af051dbe42aca6907e43d7e66, type: 2}
