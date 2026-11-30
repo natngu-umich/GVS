@@ -55,7 +55,7 @@ public class GVSController : MonoBehaviour
     public string targetMacAddress = "";
     [Tooltip("If the ESP32 isn't found within this time, BLE is fully reset and the scan starts again (forever).")]
     [Range(2f, 30f)] public float scanTimeoutSeconds = 8f;
-    [Tooltip("The ESP32 notifies every 12 ms while connected. No notification for this long = connection lost: reset and reconnect. 0 = off.")]
+    [Tooltip("The ESP32 notifies every 12 ms while connected. Once data has arrived, this long without any = connection lost: reset and reconnect. 0 = off.")]
     [Range(0f, 10f)] public float notifyTimeoutSeconds = 2f;
 
     [Header("Streaming")]
@@ -125,6 +125,9 @@ public class GVSController : MonoBehaviour
     public int consecutiveWriteFailures;
     public int rejectedSpikes;
     public int notificationsReceived;
+    [Tooltip("Notifications that were not 10 bytes (ignored). Non-zero usually means the firmware struct is not packed.")]
+    public int badSizePackets;
+    public int lastReceivedLength;
     [Tooltip("Last world-space acceleration of Motion Source (m/s^2), before projecting onto the head's right axis.")]
     public Vector3 worldAccel;
 
@@ -137,7 +140,7 @@ public class GVSController : MonoBehaviour
         get
         {
             long t = Interlocked.Read(ref lastNotifyTicks);
-            return t == 0 ? -1f : (float)((Stopwatch.GetTimestamp() - t) / (double)Stopwatch.Frequency);
+            return (t == 0 || !gotNotification) ? -1f : (float)((Stopwatch.GetTimestamp() - t) / (double)Stopwatch.Frequency);
         }
     }
 
@@ -210,6 +213,7 @@ public class GVSController : MonoBehaviour
     private BLE.BLEScan activeScan;
     private Thread bleConnectThread;
     private Thread bleSenderThread;
+    private Thread bleReceiverThread;
     private readonly ManualResetEventSlim shutdownEvent = new ManualResetEventSlim(false);
 
     // Resolved connection info. Written by the connect thread before the sender starts.
@@ -233,6 +237,8 @@ public class GVSController : MonoBehaviour
     private string lastFailure = "";
     private long lastNotifyTicks;              // Stopwatch ticks of the last notification
     private volatile bool notifySubscribed;
+    private volatile bool gotNotification;     // at least one notification arrived this session
+    private bool warnedBadSize;
 
     // Target handed from the main thread (producer) to the sender (consumer).
     private readonly object targetLock = new object();
@@ -810,14 +816,27 @@ public class GVSController : MonoBehaviour
         Volatile.Write(ref dropReason, null);
         linkLost = false;
         consecutiveWriteFailures = 0;
-        Interlocked.Exchange(ref lastNotifyTicks, Stopwatch.GetTimestamp());
+        gotNotification = false;
+        long sessionStart = Stopwatch.GetTimestamp();
+        Interlocked.Exchange(ref lastNotifyTicks, sessionStart);
+        bool warnedNoData = false;
         isConnectedAndReady = true;
         sessionsStarted++;
         bleStatus = "Streaming";
         Debug.Log("[GVS] Pipeline active" + (sessionsStarted > 1 ? " (reconnect #" + (sessionsStarted - 1) + ")" : "") +
                   ". Streaming at up to " + sendRateHz + " Hz on a dedicated thread.");
 
-        Thread sender = StartSender();
+        // Sending and receiving run on separate threads, so a slow native write can never
+        // stop notifications from being read (and vice versa).
+        int gen = Interlocked.Increment(ref senderGeneration);
+        Thread sender = StartBleThread(() => BleSenderLoop(gen), "GVS BLE Sender #" + gen, System.Threading.ThreadPriority.AboveNormal);
+        bleSenderThread = sender;
+        Thread receiver = null;
+        if (notifySubscribed)
+        {
+            receiver = StartBleThread(() => BleReceiverLoop(gen), "GVS BLE Receiver #" + gen, System.Threading.ThreadPriority.Normal);
+            bleReceiverThread = receiver;
+        }
 
         while (isRunning && Volatile.Read(ref dropReason) == null)
         {
@@ -831,13 +850,25 @@ public class GVSController : MonoBehaviour
                 RequestReconnect("a native write hung for over " + writeStallTimeoutMs + " ms");
 
             // The ESP32 notifies every 12 ms while connected, so silence means the link is gone.
-            if (notifySubscribed && notifyTimeoutSeconds > 0f &&
-                MsBetween(Interlocked.Read(ref lastNotifyTicks), now) > notifyTimeoutSeconds * 1000f)
-                RequestReconnect("no data from the ESP32 for " + notifyTimeoutSeconds + " s");
+            // Only armed once data has actually arrived: if notifications never work, keep sending.
+            if (notifySubscribed && notifyTimeoutSeconds > 0f)
+            {
+                if (gotNotification)
+                {
+                    if (MsBetween(Interlocked.Read(ref lastNotifyTicks), now) > notifyTimeoutSeconds * 1000f)
+                        RequestReconnect("no data from the ESP32 for " + notifyTimeoutSeconds + " s");
+                }
+                else if (!warnedNoData && MsBetween(sessionStart, now) > 3000)
+                {
+                    warnedNoData = true;
+                    Debug.LogWarning("[GVS] Subscribed, but nothing has arrived from the ESP32 after 3 s. Sending continues; " +
+                                     "silence detection stays off until the first packet arrives. Check that the firmware notifies.");
+                }
+            }
         }
 
         isConnectedAndReady = false;
-        StopSender(sender);
+        StopSessionThreads(sender, receiver);
         currentOutputAmplitude = 0;
         measuredSendRateHz = 0f;
 
@@ -871,15 +902,13 @@ public class GVSController : MonoBehaviour
         lock (nativeLock)
         {
             if (!isRunning) return; // shutdown owns the final Quit()
-            if (StuckWriterCount() == 0)
-            {
-                try { BLE.Impl.Quit(); }
-                catch (Exception e) { Debug.LogWarning("[GVS] Quit() during reset threw: " + e.Message); }
-            }
-            else
-            {
-                Debug.LogWarning("[GVS] A native write is still stuck, so Quit() is skipped (unsafe while a write is in flight). Rescanning without it.");
-            }
+            // Quit() is called even if a write is stuck: without it Windows keeps the link open, the
+            // ESP32 never advertises again, and the scan can never find it. A stuck SendData waits
+            // on its own private signal, which Quit() does not touch (checked in the DLL).
+            if (StuckWriterCount() > 0)
+                Debug.LogWarning("[GVS] A native write is still stuck; calling Quit() anyway so Windows releases the connection.");
+            try { BLE.Impl.Quit(); }
+            catch (Exception e) { Debug.LogWarning("[GVS] Quit() during reset threw: " + e.Message); }
         }
 
         ble = null;
@@ -898,31 +927,44 @@ public class GVSController : MonoBehaviour
         return false;
     }
 
-    private Thread StartSender()
+    private static Thread StartBleThread(ThreadStart body, string name, System.Threading.ThreadPriority priority)
     {
-        int gen = Interlocked.Increment(ref senderGeneration);
-        Thread t = new Thread(() => BleSenderLoop(gen))
-        {
-            IsBackground = true,
-            Name = "GVS BLE Sender #" + gen,
-            Priority = System.Threading.ThreadPriority.AboveNormal
-        };
-        bleSenderThread = t;
+        Thread t = new Thread(body) { IsBackground = true, Name = name, Priority = priority };
         t.Start();
         return t;
     }
 
-    // Ends the sender. One stuck in a native write cannot be stopped: it is abandoned
-    // (it exits on its own if the call ever returns) and remembered so Quit() is not called under it.
-    private void StopSender(Thread t)
+    // Ends this session's sender and receiver. A write can legitimately block for a while when the
+    // link is going down, so the sender gets up to Write Stall Timeout to come back before it is
+    // treated as stuck and abandoned (it exits on its own if the call ever returns).
+    private void StopSessionThreads(Thread sender, Thread receiver)
     {
         Interlocked.Increment(ref senderGeneration);
-        if (t != null && !t.Join(1000))
+        if (receiver != null) receiver.Join(1000); // only does quick non-blocking polls
+
+        // Wait for whatever is left of the stall timeout of the write in progress (at least 1 s).
+        int waitMs = writeStallTimeoutMs;
+        long since = Interlocked.Read(ref writeInFlightSince);
+        if (since != 0) waitMs -= (int)MsBetween(since, Stopwatch.GetTimestamp());
+        waitMs = Mathf.Max(1000, waitMs);
+
+        if (sender != null && !sender.Join(waitMs))
         {
-            lock (abandonedThreads) abandonedThreads.Add(t);
-            Debug.LogError("[GVS] Sender thread is stuck in a native write; abandoning it.");
+            lock (abandonedThreads) abandonedThreads.Add(sender);
+            Debug.LogError("[GVS] Sender thread still stuck in a native write after " + writeStallTimeoutMs + " ms in total; abandoning it.");
         }
         Interlocked.Exchange(ref writeInFlightSince, 0);
+    }
+
+    // Receiver thread: reads queued notifications out of the DLL every ~5 ms.
+    private void BleReceiverLoop(int myGen)
+    {
+        while (isRunning && myGen == Volatile.Read(ref senderGeneration))
+        {
+            try { notificationsReceived += BLE.DrainNotifications(64, rxCallback); }
+            catch (Exception ex) { if (isRunning) Debug.LogWarning("[GVS] Notification read failed: " + ex.Message); }
+            if (shutdownEvent.Wait(5)) break;
+        }
     }
 
     private int StuckWriterCount()
@@ -947,7 +989,6 @@ public class GVSController : MonoBehaviour
         long lastTick = next;
         long rateWindowStart = next;
         int sentInWindow = 0;
-        int ticks = 0;
         float slewed = 0f;          // signed uA actually commanded
 
         while (isRunning && myGen == Volatile.Read(ref senderGeneration))
@@ -1014,12 +1055,6 @@ public class GVSController : MonoBehaviour
                 OnWriteFailed(ref slewed);
             }
 
-            // ---- Drain incoming notifications (~10 Hz) so the DLL's queue can't grow forever ----
-            if (++ticks % 10 == 0)
-            {
-                try { notificationsReceived += BLE.DrainNotifications(16, rxCallback); } catch { }
-            }
-
             // ---- Measured rate ----
             double windowSec = (double)(now - rateWindowStart) / freq;
             if (windowSec >= 1.0)
@@ -1064,11 +1099,12 @@ public class GVSController : MonoBehaviour
     // Receiving: packets the ESP32 sends on the notify characteristic
     // =====================================================================
 
-    // Sender thread: copy the bytes and hand them to the main thread.
+    // Receiver thread: copy the bytes and hand them to the main thread.
     private void QueueReceived(byte[] buf, int len)
     {
         if (buf == null || len <= 0) return;
         Interlocked.Exchange(ref lastNotifyTicks, Stopwatch.GetTimestamp());
+        gotNotification = true;
         // Before shutting BLE down for e-stop / sleep, the ESP32 sends one STOP: reconnect right away.
         if (len == GVSPacket.Size && buf[0] == CMD_STOP)
             RequestReconnect("the ESP32 sent STOP (e-stop or sleep button)");
@@ -1093,11 +1129,15 @@ public class GVSController : MonoBehaviour
                 data = rxQueue.Dequeue();
             }
 
+            lastReceivedLength = data.Length;
             if (data.Length != GVSPacket.Size)
             {
-                if (logReceivedPackets)
+                badSizePackets++;
+                if (logReceivedPackets || !warnedBadSize)
                     Debug.LogWarning("[GVS] Received " + data.Length + " bytes, not a 10-byte GVS packet: [" +
-                                     BitConverter.ToString(data, 0, Mathf.Min(data.Length, 32)) + "]");
+                                     BitConverter.ToString(data, 0, Mathf.Min(data.Length, 32)) + "]" +
+                                     (warnedBadSize ? "" : ". All such packets are ignored. A 12-byte packet usually means the firmware struct is not packed."));
+                warnedBadSize = true;
                 continue;
             }
 
@@ -1161,6 +1201,7 @@ public class GVSController : MonoBehaviour
         ble = null;
         string dev = connDeviceId, svc = connServiceUuid, chr = connCharUuid;
         Thread sender = bleSenderThread;
+        Thread receiver = bleReceiverThread;
         Thread connector = bleConnectThread;
         BLE.BLEScan scan = activeScan;
 
@@ -1170,6 +1211,7 @@ public class GVSController : MonoBehaviour
             {
                 try { if (scan != null) scan.Cancel(); } catch { }
 
+                if (receiver != null && receiver.IsAlive) receiver.Join(200);
                 bool senderStopped = sender == null || !sender.IsAlive || sender.Join(1000);
                 Debug.Log("[GVS] Shutdown: sender stopped = " + senderStopped);
 

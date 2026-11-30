@@ -91,6 +91,9 @@ public class GVSDebugOverlay : MonoBehaviour
         float age = gvs.SecondsSinceLastNotification;
         sb.Append("  last data from ESP32: ").Append(age < 0f ? "never" : age.ToString("F2") + " s ago")
           .Append("   notifications: ").Append(gvs.notificationsReceived).Append('\n');
+        if (gvs.badSizePackets > 0)
+            sb.Append("  <color=#ff6666>ignored ").Append(gvs.badSizePackets).Append(" packets of ").Append(gvs.lastReceivedLength)
+              .Append(" bytes (expected 10): firmware struct not packed?</color>\n");
 
         sb.Append("\n<b>RECEIVED  (ESP32 -> Unity)</b>\n");
         GVSController.GVSPacket p = gvs.lastReceivedPacket;
