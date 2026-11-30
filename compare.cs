@@ -16,8 +16,7 @@ using Debug = UnityEngine.Debug;
 ///   * The sender transmits every tick (heartbeat), so a firmware watchdog can detect silence.
 ///   * If the motion target goes stale (pause, disabled object, hitch, lost focus) the sender
 ///     ramps the output to zero on its own.
-///   * Lost links (write failures, notification silence, hung native write) trigger a full BLE
-///     reset and a fresh scan; output restarts from zero and START is re-sent on reconnect.
+///   * Lost links are detected; output restarts from zero and START is re-sent on recovery.
 ///   * On shutdown a STOP is sent; the firmware must ALSO zero outputs on BLE disconnect.
 /// </summary>
 public class GVSController : MonoBehaviour
@@ -54,9 +53,9 @@ public class GVSController : MonoBehaviour
     public string characteristicUuid = "19b10002-e8f2-537e-4f6c-d104768a1214";
     [Tooltip("If set, ONLY a device whose ID ends with this MAC is accepted. Strongly recommended whenever more than one stimulator exists.")]
     public string targetMacAddress = "20:50:0d:d9:81:92";
-    [Tooltip("Length of one scan. If the device is not found, the BLE stack is fully reset and a new scan starts. Repeats until found.")]
+    [Tooltip("If the ESP32 isn't found within this time, BLE is fully reset and the scan starts again (forever).")]
     [Range(2f, 30f)] public float scanTimeoutSeconds = 8f;
-    [Tooltip("Once notifications have started arriving, silence for this long counts as a dropped link and triggers a reconnect. 0 = off (only failed writes detect a drop).")]
+    [Tooltip("The ESP32 notifies every 12 ms while connected. No notification for this long = connection lost: reset and reconnect. 0 = off.")]
     [Range(0f, 10f)] public float notifyTimeoutSeconds = 2f;
 
     [Header("Streaming")]
@@ -64,9 +63,9 @@ public class GVSController : MonoBehaviour
     [Range(20f, 100f)] public float sendRateHz = 100f;
     [Tooltip("If the motion target has not been refreshed for this long (pause, disabled object, main-thread hitch), the output ramps to zero.")]
     [Range(30, 500)] public int staleTimeoutMs = 100;
-    [Tooltip("Consecutive failed writes before the link is declared lost.")]
+    [Tooltip("Consecutive failed writes before the link is declared lost (then BLE is reset and reconnects).")]
     [Range(1, 100)] public int linkLossFailureThreshold = 10;
-    [Tooltip("A single native write blocked longer than this is treated as hung (known DLL issue): that sender thread is abandoned and replaced.")]
+    [Tooltip("A single native write blocked longer than this is treated as hung (known DLL issue): that thread is abandoned and BLE reconnects.")]
     [Range(2000, 30000)] public int writeStallTimeoutMs = 10000;
     [Tooltip("Ramp output to zero while the application does not have focus (e.g. headset dashboard open).")]
     public bool zeroOutputWhenUnfocused = true;
@@ -103,6 +102,8 @@ public class GVSController : MonoBehaviour
     [Range(-1f, 1f)] public float manualInput = 0f;
     [Tooltip("Off: the input is the ear-to-ear acceleration directly. On: the input is a sideways acceleration of the rig, so turning the head changes the signal.")]
     public bool manualRelativeToRig = false;
+    [Tooltip("Manual mode only. On: Manual Input is the current itself (Manual Input x Max Amplitude = signed uA, + = direction 1). Skips the deadzone, smoothing, acceleration mapping and Invert Direction; the stale check, cap and ramp still apply.")]
+    public bool manualInputIsCurrent = false;
 
     [Header("Debug Telemetry (Read-Only)")]
     public float rawLateralAccel;
@@ -113,8 +114,13 @@ public class GVSController : MonoBehaviour
     public int currentOutputAmplitude;
     public byte currentOutputDirection;
     public bool isBleReady = false;
-    [Tooltip("Scanning / Connecting / Streaming / Reconnecting / Stopped / Failed")]
+    [Tooltip("Human-readable connection stage (for demo displays).")]
     public string bleStatus = "Idle";
+    [Tooltip("Device ID of the current connection (found by scan or taken from Device Id).")]
+    public string connectedDeviceId = "";
+    public int connectAttempts;
+    [Tooltip("Successful connections this run. Above 1 means it has reconnected.")]
+    public int sessionsStarted;
     public float measuredSendRateHz;
     public int consecutiveWriteFailures;
     public int rejectedSpikes;
@@ -205,14 +211,13 @@ public class GVSController : MonoBehaviour
     private int shutdownStarted = 0;
     private int senderGeneration = 0;
     private long writeInFlightSince = 0;   // Stopwatch ticks; 0 = no write in progress
-    private long lastNotifyTicks = 0;      // Stopwatch ticks of the last notification; 0 = none yet this connection
-    private const int ReconnectDelayMs = 1000;
-
-    // Sender threads left blocked inside native SendData (known DLL hang). While any is still
-    // alive, native Quit() is not called.
-    private readonly object stuckLock = new object();
-    private readonly List<Thread> stuckWriters = new List<Thread>();
-    private const int MaxStuckWriters = 3;
+    private const int MaxAbandonedSenders = 3;
+    private readonly List<Thread> abandonedThreads = new List<Thread>(); // senders stuck in a native write
+    private readonly object nativeLock = new object(); // reset's Quit() vs shutdown's STOP + Quit()
+    private string dropReason;                 // set once per session by RequestReconnect
+    private string lastFailure = "";
+    private long lastNotifyTicks;              // Stopwatch ticks of the last notification
+    private volatile bool notifySubscribed;
 
     // Target handed from the main thread (producer) to the sender (consumer).
     private readonly object targetLock = new object();
@@ -305,6 +310,20 @@ public class GVSController : MonoBehaviour
         float dt = Time.deltaTime;
         if (dt <= 1e-6f) return; // paused: the sender ramps to zero when the target goes stale
         wasManual = true;
+
+        if (manualInputIsCurrent)
+        {
+            int cap = Mathf.Clamp(maxAmplitudeMicroAmps, 0, HardMaxAmplitudeMicroAmps);
+            int signedUa = Mathf.RoundToInt(Mathf.Clamp(manualInput, -1f, 1f) * cap);
+            rawLateralAccel = smoothedLateralAccel = 0f;
+            targetAmplitudeSigned = signedUa;
+            lock (targetLock)
+            {
+                sharedTargetSignedUa = signedUa;
+                sharedTargetTimestamp = Stopwatch.GetTimestamp();
+            }
+            return;
+        }
 
         float accel = Mathf.Clamp(manualInput, -1f, 1f) * maxExpectedAccel;
         if (manualRelativeToRig && motionSource != null && headTransform != null)
@@ -549,19 +568,21 @@ public class GVSController : MonoBehaviour
     }
 
     // =====================================================================
-    // BLE connection
+    // BLE connection: a session loop that never gives up.
+    //   scan -> discover -> subscribe -> START -> stream ... drop -> full reset -> scan again
+    // A session drops on: too many failed writes in a row, notification silence, a STOP notify
+    // from the ESP32 (e-stop / sleep button), or a hung native write. A failed attempt (device
+    // not found, service missing, subscribe failed, ...) is handled the same way: reset, retry.
     // =====================================================================
 
     public void InitComm()
     {
-        if ((bleConnectThread != null && bleConnectThread.IsAlive) ||
-            (bleSenderThread != null && bleSenderThread.IsAlive))
+        if (bleConnectThread != null && bleConnectThread.IsAlive)
         {
             Debug.LogWarning("[GVS] InitComm ignored: BLE threads are already running.");
             return;
         }
 
-        if (ble == null) ble = new BLE();
         if (rxCallback == null) rxCallback = QueueReceived;
 
         Interlocked.Exchange(ref shutdownStarted, 0);
@@ -570,10 +591,11 @@ public class GVSController : MonoBehaviour
         linkLost = false;
         consecutiveWriteFailures = 0;
         connDeviceId = connServiceUuid = connCharUuid = null;
+        bleStatus = "Starting";
         outputEnabled = isActiveAndEnabled;
         shutdownEvent.Reset();
 
-        bleConnectThread = new Thread(BleConnectionRoutine) { IsBackground = true, Name = "GVS BLE Connect" };
+        bleConnectThread = new Thread(BleSessionLoop) { IsBackground = true, Name = "GVS BLE Session" };
         bleConnectThread.Start();
     }
 
@@ -587,17 +609,154 @@ public class GVSController : MonoBehaviour
         return !string.IsNullOrEmpty(id) && id.Trim().ToLowerInvariant().EndsWith(normalizedMac, StringComparison.Ordinal);
     }
 
-    private string ScanForDevice(string mac, int attempt)
+    private static double MsBetween(long fromTicks, long toTicks)
+    {
+        return (toTicks - fromTicks) * 1000.0 / Stopwatch.Frequency;
+    }
+
+    private void BleSessionLoop()
+    {
+        // Configuration errors can never succeed, so they are the only reason to stop for good.
+        string mac = NormalizeMac(targetMacAddress);
+        string fixedId = (deviceId ?? "").Trim();
+        if (string.IsNullOrEmpty(fixedId) && string.IsNullOrEmpty(mac) && string.IsNullOrEmpty((targetDeviceName ?? "").Trim()))
+        {
+            bleStatus = "STOPPED: no deviceId, targetMacAddress or targetDeviceName set";
+            Debug.LogError("[GVS] " + bleStatus);
+            return;
+        }
+        if (!string.IsNullOrEmpty(fixedId) && !string.IsNullOrEmpty(mac) && !IdMatchesMac(fixedId, mac))
+        {
+            bleStatus = "STOPPED: deviceId does not end with targetMacAddress";
+            Debug.LogError("[GVS] deviceId '" + fixedId + "' does not end with targetMacAddress '" + mac + "'. Refusing to connect to a possibly different stimulator.");
+            return;
+        }
+
+        bool first = true;
+        while (isRunning)
+        {
+            if (!first)
+            {
+                ResetBleSession(); // wipe the DLL's cached device, services and subscription
+                if (!isRunning) break;
+                if (StuckWriterCount() > MaxAbandonedSenders)
+                {
+                    bleStatus = "STOPPED: native BLE writes hung " + StuckWriterCount() + " times (restart the app)";
+                    Debug.LogError("[GVS] " + bleStatus);
+                    break;
+                }
+                bleStatus = "Not connected (" + lastFailure + "). Retrying...";
+                if (shutdownEvent.Wait(1000)) break; // short pause between attempts
+            }
+            first = false;
+            connectAttempts++;
+            lastFailure = "unknown";
+
+            try
+            {
+                if (ConnectOnce(mac, fixedId)) RunSession();
+            }
+            catch (Exception e)
+            {
+                lastFailure = "exception: " + e.Message;
+                if (isRunning) Debug.LogWarning("[GVS] BLE attempt exception: " + e.Message + ". DLL: " + BLE.GetError());
+            }
+        }
+    }
+
+    // One connection attempt. Returns true once START has been queued; false (with lastFailure set) otherwise.
+    private bool ConnectOnce(string mac, string fixedId)
+    {
+        ble = new BLE();
+        string dev = fixedId;
+
+        if (string.IsNullOrEmpty(dev))
+        {
+            dev = ScanForDevice(mac);
+            if (string.IsNullOrEmpty(dev)) { lastFailure = "device not found within " + scanTimeoutSeconds + " s"; return false; }
+        }
+        else
+        {
+            // No scan will run, so clear the DLL's quit flag left by the last reset / Play session.
+            BLE.ResetNativeState();
+        }
+        connectedDeviceId = dev;
+        if (!isRunning) return false;
+
+        // Discover Services
+        bleStatus = "Found " + dev + ". Discovering services";
+        List<string> services = BLE.ScanAndGetServices(dev);
+        string svc = MatchUuid(serviceUuid, services);
+        if (string.IsNullOrEmpty(svc))
+        {
+            lastFailure = "service not found";
+            Debug.LogWarning("[GVS] Service UUID not found: " + serviceUuid + " (found " + services.Count + " services). DLL: " + BLE.GetError());
+            return false;
+        }
+        if (!isRunning) return false;
+
+        // Discover Characteristics
+        bleStatus = "Service found. Discovering characteristics";
+        Dictionary<string, string> charMap = BLE.ScanAndGetCharacteristics(dev, svc);
+        string writeChar = MatchUuid(characteristicUuid, charMap.Values);
+        if (string.IsNullOrEmpty(writeChar))
+        {
+            lastFailure = "write characteristic not found";
+            Debug.LogWarning("[GVS] Write characteristic not found: " + characteristicUuid + ". DLL: " + BLE.GetError());
+            return false;
+        }
+        string notifyChar = MatchUuid(notifyCharacteristicUuid, charMap.Values);
+
+        // From here on, shutdown can address the device with a STOP even if later steps fail.
+        connDeviceId = dev;
+        connServiceUuid = svc;
+        connCharUuid = writeChar;
+        if (!isRunning) return false;
+
+        if (!string.IsNullOrEmpty(notifyChar))
+        {
+            bleStatus = "Subscribing to notifications";
+            if (!ble.Connect(dev, svc, new string[] { notifyChar }))
+            {
+                lastFailure = "subscribe failed";
+                Debug.LogWarning("[GVS] Subscribe to notify characteristic failed. DLL: " + BLE.GetError());
+                return false;
+            }
+            notifySubscribed = true;
+            Thread.Sleep(200); // let the CCCD write settle before the handshake
+        }
+        else
+        {
+            Debug.LogWarning("[GVS] Notify characteristic " + notifyCharacteristicUuid + " not found; continuing without subscription (no silence detection).");
+        }
+        if (!isRunning) return false;
+
+        // Handshake. Write-without-response: success means Windows queued it, not that the ESP32 got it.
+        bleStatus = "Sending START";
+        if (!SendCommandWithRetry(new BLE.PacketWriter(dev, svc, writeChar), CMD_START, 3))
+        {
+            lastFailure = "START write failed";
+            Debug.LogWarning("[GVS] START handshake write failed. DLL: " + BLE.GetError());
+            return false;
+        }
+        return isRunning;
+    }
+
+    private string ScanForDevice(string mac)
     {
         string wantName = (targetDeviceName ?? "").Trim();
-        Debug.Log("[GVS] Scanning for " + (!string.IsNullOrEmpty(mac) ? "MAC " + mac : "name '" + wantName + "'") + " (attempt " + attempt + ")");
 
         // Not disposed on purpose: a late callback from the scan thread must never hit a disposed handle.
         ManualResetEventSlim foundSignal = new ManualResetEventSlim(false);
         string discoveredId = null;
+        string what = !string.IsNullOrEmpty(mac) ? "MAC " + mac : "'" + wantName + "'";
+        string attempt = connectAttempts > 1 ? " (attempt " + connectAttempts + ")" : "";
+        HashSet<string> seen = new HashSet<string>(); // scan thread only
+        bleStatus = "Scanning for " + what + attempt + "...";
 
         activeScan = BLE.ScanDevices((id, name) =>
         {
+            if (seen.Add(id)) bleStatus = "Scanning for " + what + attempt + "... (" + seen.Count + " BLE devices seen)";
             bool match = !string.IsNullOrEmpty(mac)
                 ? IdMatchesMac(id, mac)
                 : (!string.IsNullOrEmpty(name) && string.Equals(name.Trim(), wantName, StringComparison.OrdinalIgnoreCase));
@@ -620,213 +779,90 @@ public class GVSController : MonoBehaviour
         if (!isRunning) return null;
         string result = Volatile.Read(ref discoveredId);
         if (string.IsNullOrEmpty(result))
-            Debug.Log("[GVS] Device not found within " + scanTimeoutSeconds + " s. Resetting BLE and scanning again.");
+            Debug.LogWarning("[GVS] " + what + " not found within " + scanTimeoutSeconds + " s. Resetting BLE and scanning again.");
         return result;
     }
 
-    // Connect thread. Runs until shutdown:
-    //   scan -> connect -> stream -> (link drops) -> full reset -> wait 1 s -> scan again ...
-    private void BleConnectionRoutine()
+    // Streams until the session drops (or shutdown). Runs on the session thread.
+    private void RunSession()
     {
-        string mac = NormalizeMac(targetMacAddress);
-        string fixedId = (deviceId ?? "").Trim();
-
-        // Configuration errors will not fix themselves, so these stop instead of retrying.
-        if (fixedId.Length == 0 && mac.Length == 0 && (targetDeviceName ?? "").Trim().Length == 0)
-        {
-            Debug.LogError("[GVS] No deviceId, targetMacAddress or targetDeviceName set.");
-            bleStatus = "Failed";
-            return;
-        }
-        if (fixedId.Length > 0 && mac.Length > 0 && !IdMatchesMac(fixedId, mac))
-        {
-            Debug.LogError("[GVS] deviceId '" + fixedId + "' does not end with targetMacAddress '" + mac + "'. Refusing to connect to a possibly different stimulator.");
-            bleStatus = "Failed";
-            return;
-        }
-
-        for (int attempt = 1; isRunning; attempt++)
-        {
-            if (attempt > 1)
-            {
-                ResetBleStack();
-                if (shutdownEvent.Wait(ReconnectDelayMs)) break;
-            }
-
-            bool connected = false;
-            try { connected = TryConnect(mac, fixedId, attempt); }
-            catch (Exception e)
-            {
-                if (isRunning) Debug.LogWarning("[GVS] BLE connect exception: " + e.Message + ". DLL: " + BLE.GetError() + ". Retrying.");
-            }
-            if (!connected || !isRunning) continue;
-
-            attempt = 1; // the next scan after a drop is logged as attempt 2, 3, ...
-            StreamUntilLinkLost();
-
-            if (LiveStuckWriters() > MaxStuckWriters)
-            {
-                Debug.LogError("[GVS] Native BLE write hung " + MaxStuckWriters + "+ times. Streaming stopped; restart the app.");
-                bleStatus = "Failed";
-                return;
-            }
-        }
-        bleStatus = "Stopped";
-    }
-
-    // One connection attempt. Returns true once START has been queued.
-    private bool TryConnect(string mac, string fixedId, int attempt)
-    {
-        string dev = fixedId;
-        if (dev.Length == 0)
-        {
-            bleStatus = "Scanning";
-            dev = ScanForDevice(mac, attempt); // fresh scan every attempt; the found ID is not kept
-            if (string.IsNullOrEmpty(dev)) return false;
-        }
-        else
-        {
-            // No scan will run, so clear the DLL's quit flag (set by the previous reset or Editor Play session).
-            BLE.ResetNativeState();
-        }
-
-        if (!isRunning) return false;
-        bleStatus = "Connecting";
-
-        // Discover Services
-        List<string> services = BLE.ScanAndGetServices(dev);
-        string svc = MatchUuid(serviceUuid, services);
-        if (string.IsNullOrEmpty(svc))
-        {
-            Debug.LogWarning("[GVS] Service UUID not found: " + serviceUuid + " (found " + services.Count + " services). DLL: " + BLE.GetError() + ". Retrying.");
-            return false;
-        }
-
-        if (!isRunning) return false;
-
-        // Discover Characteristics
-        Dictionary<string, string> charMap = BLE.ScanAndGetCharacteristics(dev, svc);
-        string writeChar = MatchUuid(characteristicUuid, charMap.Values);
-        if (string.IsNullOrEmpty(writeChar))
-        {
-            Debug.LogWarning("[GVS] Write characteristic not found: " + characteristicUuid + ". DLL: " + BLE.GetError() + ". Retrying.");
-            return false;
-        }
-        string notifyChar = MatchUuid(notifyCharacteristicUuid, charMap.Values);
-
-        // From here on, shutdown can address the device with a STOP even if later steps fail.
-        connDeviceId = dev;
-        connServiceUuid = svc;
-        connCharUuid = writeChar;
-
-        if (!isRunning) return false;
-
-        if (!string.IsNullOrEmpty(notifyChar))
-        {
-            Debug.Log("[GVS] Subscribing to notify characteristic " + notifyChar);
-            if (!ble.Connect(dev, svc, new string[] { notifyChar }))
-            {
-                Debug.LogWarning("[GVS] Subscribe to notify characteristic failed. DLL: " + BLE.GetError() + ". Retrying.");
-                return false;
-            }
-            Thread.Sleep(200); // let the CCCD write settle before the handshake
-        }
-        else
-        {
-            Debug.LogWarning("[GVS] Notify characteristic " + notifyCharacteristicUuid + " not found; continuing without subscription.");
-        }
-
-        if (!isRunning) return false;
-
-        // Handshake. Write-without-response: success means Windows queued it, not that the ESP32 got it.
-        if (!SendCommandWithRetry(new BLE.PacketWriter(dev, svc, writeChar), CMD_START, 3))
-        {
-            Debug.LogWarning("[GVS] START handshake write failed. DLL: " + BLE.GetError() + ". Retrying.");
-            return false;
-        }
-
-        return isRunning;
-    }
-
-    // Runs the sender and watches the link from this (connect) thread until the link drops or
-    // the app shuts down. Then stops the sender and waits for it to leave native code.
-    private void StreamUntilLinkLost()
-    {
+        Volatile.Write(ref dropReason, null);
         linkLost = false;
         consecutiveWriteFailures = 0;
-        Interlocked.Exchange(ref lastNotifyTicks, 0); // the notification watchdog arms on the first notification
+        Interlocked.Exchange(ref lastNotifyTicks, Stopwatch.GetTimestamp());
         isConnectedAndReady = true;
+        sessionsStarted++;
         bleStatus = "Streaming";
-        Debug.Log("[GVS] Pipeline active. Streaming at up to " + sendRateHz + " Hz on a dedicated thread.");
-        Thread sender = StartSender();
-        bool senderStuck = false;
+        Debug.Log("[GVS] Pipeline active" + (sessionsStarted > 1 ? " (reconnect #" + (sessionsStarted - 1) + ")" : "") +
+                  ". Streaming at up to " + sendRateHz + " Hz on a dedicated thread.");
 
-        while (isRunning && !linkLost)
+        Thread sender = StartSender();
+
+        while (isRunning && Volatile.Read(ref dropReason) == null)
         {
             if (shutdownEvent.Wait(100)) break;
             long now = Stopwatch.GetTimestamp();
 
-            // Hung native write (known DLL issue). The thread is abandoned; it exits by itself if the call ever returns.
+            // The DLL's rare "SendData never returns" hang. While stuck no packets flow, so the
+            // ESP32 watchdog has already zeroed the output.
             long since = Interlocked.Read(ref writeInFlightSince);
-            if (since != 0 && TicksToMs(now - since) > writeStallTimeoutMs)
-            {
-                Debug.LogError("[GVS] Native BLE write blocked for over " + writeStallTimeoutMs + " ms. Abandoning that sender and reconnecting.");
-                senderStuck = true;
-                linkLost = true;
-                break;
-            }
+            if (since != 0 && MsBetween(since, now) > writeStallTimeoutMs)
+                RequestReconnect("a native write hung for over " + writeStallTimeoutMs + " ms");
 
-            // Notification silence: the ESP32 dropped the link, rebooted, or Windows silently
-            // reconnected without our subscription. Only armed once notifications have arrived.
-            long lastRx = Interlocked.Read(ref lastNotifyTicks);
-            if (notifyTimeoutSeconds > 0f && lastRx != 0 && TicksToMs(now - lastRx) > notifyTimeoutSeconds * 1000.0)
-            {
-                Debug.LogWarning("[GVS] No notification from the ESP32 for " + notifyTimeoutSeconds + " s. Treating the link as dropped; reconnecting.");
-                linkLost = true;
-            }
+            // The ESP32 notifies every 12 ms while connected, so silence means the link is gone.
+            if (notifySubscribed && notifyTimeoutSeconds > 0f &&
+                MsBetween(Interlocked.Read(ref lastNotifyTicks), now) > notifyTimeoutSeconds * 1000f)
+                RequestReconnect("no data from the ESP32 for " + notifyTimeoutSeconds + " s");
         }
 
-        // Stop the sender. Nothing may call native Quit() while it is still inside SendData.
         isConnectedAndReady = false;
-        Interlocked.Increment(ref senderGeneration);
-        if (!senderStuck && !sender.Join(writeStallTimeoutMs)) senderStuck = true;
-        if (senderStuck) lock (stuckLock) stuckWriters.Add(sender);
+        StopSender(sender);
+        currentOutputAmplitude = 0;
+        measuredSendRateHz = 0f;
 
-        currentOutputAmplitude = 0; // the ESP32 zeroes on disconnect / watchdog
-        if (isRunning) bleStatus = "Reconnecting";
+        if (isRunning)
+        {
+            lastFailure = "dropped: " + Volatile.Read(ref dropReason);
+            Debug.LogWarning("[GVS] BLE session " + lastFailure + ". Resetting BLE and scanning again.");
+        }
     }
 
-    // Full reset between attempts: native Quit() revokes the subscription and closes the DLL's
-    // cached device / service / characteristic objects, so the next attempt starts from scratch
-    // (the next scan or ResetNativeState() clears the quit flag Quit() leaves behind).
-    private void ResetBleStack()
+    // Any thread. The first reason wins; the session thread tears down and reconnects.
+    private void RequestReconnect(string reason)
     {
+        if (Interlocked.CompareExchange(ref dropReason, reason, null) == null)
+            linkLost = true; // the sender zeroes its target immediately
+    }
+
+    // Full reset between sessions: stop scanning, call native Quit() (closes the device and clears
+    // the DLL's caches and subscriptions), drop queued notifications. The next attempt rescans.
+    private void ResetBleSession()
+    {
+        bleStatus = "Resetting BLE";
         isConnectedAndReady = false;
+        notifySubscribed = false;
         connDeviceId = connServiceUuid = connCharUuid = null;
-        BLE b = ble;
-        if (!isRunning || b == null) return; // shutting down: ShutdownBle() owns Quit()
+        connectedDeviceId = "";
 
-        if (LiveStuckWriters() > 0)
+        try { if (activeScan != null) activeScan.Cancel(); } catch { }
+        BLE.WaitForScanToFinish(2000);
+
+        lock (nativeLock)
         {
-            b.isConnected = false; // allow a fresh subscribe
-            Debug.LogWarning("[GVS] A native write is still blocked; skipping native Quit() (DLL cache not cleared) and rescanning anyway.");
-            return;
+            if (!isRunning) return; // shutdown owns the final Quit()
+            if (StuckWriterCount() == 0)
+            {
+                try { BLE.Impl.Quit(); }
+                catch (Exception e) { Debug.LogWarning("[GVS] Quit() during reset threw: " + e.Message); }
+            }
+            else
+            {
+                Debug.LogWarning("[GVS] A native write is still stuck, so Quit() is skipped (unsafe while a write is in flight). Rescanning without it.");
+            }
         }
-        b.Close(); // isConnected = false + native Quit()
-    }
 
-    private int LiveStuckWriters()
-    {
-        lock (stuckLock)
-        {
-            stuckWriters.RemoveAll(t => !t.IsAlive);
-            return stuckWriters.Count;
-        }
-    }
-
-    private static double TicksToMs(long ticks)
-    {
-        return ticks * 1000.0 / Stopwatch.Frequency;
+        ble = null;
+        lock (rxLock) rxQueue.Clear();
     }
 
     private bool SendCommandWithRetry(BLE.PacketWriter writer, byte command, int attempts)
@@ -843,7 +879,6 @@ public class GVSController : MonoBehaviour
 
     private Thread StartSender()
     {
-        Interlocked.Exchange(ref writeInFlightSince, 0); // an abandoned thread may have left this set
         int gen = Interlocked.Increment(ref senderGeneration);
         Thread t = new Thread(() => BleSenderLoop(gen))
         {
@@ -856,11 +891,32 @@ public class GVSController : MonoBehaviour
         return t;
     }
 
+    // Ends the sender. One stuck in a native write cannot be stopped: it is abandoned
+    // (it exits on its own if the call ever returns) and remembered so Quit() is not called under it.
+    private void StopSender(Thread t)
+    {
+        Interlocked.Increment(ref senderGeneration);
+        if (t != null && !t.Join(1000))
+        {
+            lock (abandonedThreads) abandonedThreads.Add(t);
+            Debug.LogError("[GVS] Sender thread is stuck in a native write; abandoning it.");
+        }
+        Interlocked.Exchange(ref writeInFlightSince, 0);
+    }
+
+    private int StuckWriterCount()
+    {
+        lock (abandonedThreads)
+        {
+            abandonedThreads.RemoveAll(th => !th.IsAlive);
+            return abandonedThreads.Count;
+        }
+    }
+
     // =====================================================================
     // Sender thread
     // =====================================================================
 
-    // Exits when the link is lost; the connect thread then resets and rescans.
     private void BleSenderLoop(int myGen)
     {
         BLE.PacketWriter writer = new BLE.PacketWriter(connDeviceId, connServiceUuid, connCharUuid);
@@ -871,9 +927,9 @@ public class GVSController : MonoBehaviour
         long rateWindowStart = next;
         int sentInWindow = 0;
         int ticks = 0;
-        float slewed = 0f;          // signed uA actually commanded (each connection ramps up from zero)
+        float slewed = 0f;          // signed uA actually commanded
 
-        while (isRunning && !linkLost && myGen == Volatile.Read(ref senderGeneration))
+        while (isRunning && myGen == Volatile.Read(ref senderGeneration))
         {
             // ---- Deadline scheduling (no drift; no burst after falling behind) ----
             float rate = Mathf.Clamp(sendRateHz, 20f, 100f);
@@ -889,7 +945,7 @@ public class GVSController : MonoBehaviour
             float dt = Mathf.Min((float)(now - lastTick) / freq, 0.05f);
             lastTick = now;
 
-            // ---- Target: zero when stale, disabled, paused or unfocused ----
+            // ---- Target: zero when stale, disabled, paused, unfocused or the link is dropping ----
             int target;
             long stamp;
             lock (targetLock)
@@ -899,7 +955,7 @@ public class GVSController : MonoBehaviour
             }
             bool stale = stamp == 0 || (now - stamp) * 1000 / freq > staleTimeoutMs;
             bool muted = !outputEnabled || appPaused || (zeroOutputWhenUnfocused && appUnfocused);
-            if (stale || muted) target = 0;
+            if (stale || muted || linkLost) target = 0;
 
             int cap = Mathf.Clamp(maxAmplitudeMicroAmps, 0, HardMaxAmplitudeMicroAmps);
             target = Mathf.Clamp(target, -cap, cap);
@@ -928,13 +984,13 @@ public class GVSController : MonoBehaviour
                 }
                 else
                 {
-                    OnWriteFailed();
+                    OnWriteFailed(ref slewed);
                 }
             }
             catch (Exception ex)
             {
                 if (isRunning) Debug.LogWarning("[GVS] Write exception: " + ex.Message);
-                OnWriteFailed();
+                OnWriteFailed(ref slewed);
             }
 
             // ---- Drain incoming notifications (~10 Hz) so the DLL's queue can't grow forever ----
@@ -968,7 +1024,7 @@ public class GVSController : MonoBehaviour
         }
     }
 
-    private void OnWriteFailed()
+    private void OnWriteFailed(ref float slewed)
     {
         consecutiveWriteFailures++;
         if (consecutiveWriteFailures == 1 && isRunning)
@@ -976,11 +1032,10 @@ public class GVSController : MonoBehaviour
             // Note: this DLL reports failed WRITES as "Error subscribing to characteristic ...".
             Debug.LogWarning("[GVS] BLE write failed. DLL: " + BLE.GetError());
         }
-        if (!linkLost && consecutiveWriteFailures >= linkLossFailureThreshold)
+        if (consecutiveWriteFailures >= linkLossFailureThreshold)
         {
-            linkLost = true; // the sender loop exits; the connect thread resets and rescans
-            if (isRunning)
-                Debug.LogWarning("[GVS] BLE link LOST after " + consecutiveWriteFailures + " failed writes. Reconnecting. DLL: " + BLE.GetError());
+            slewed = 0f; // the ESP32 watchdog will have zeroed the output; restart the ramp from zero
+            RequestReconnect(consecutiveWriteFailures + " failed writes in a row");
         }
     }
 
@@ -992,7 +1047,10 @@ public class GVSController : MonoBehaviour
     private void QueueReceived(byte[] buf, int len)
     {
         if (buf == null || len <= 0) return;
-        Interlocked.Exchange(ref lastNotifyTicks, Stopwatch.GetTimestamp()); // proof of life for the link watchdog
+        Interlocked.Exchange(ref lastNotifyTicks, Stopwatch.GetTimestamp());
+        // Before shutting BLE down for e-stop / sleep, the ESP32 sends one STOP: reconnect right away.
+        if (len == GVSPacket.Size && buf[0] == CMD_STOP)
+            RequestReconnect("the ESP32 sent STOP (e-stop or sleep button)");
         byte[] copy = new byte[len];
         Buffer.BlockCopy(buf, 0, copy, 0, len);
         lock (rxLock)
@@ -1058,7 +1116,7 @@ public class GVSController : MonoBehaviour
     //   1. stop producing / sending
     //   2. wait (bounded) for the sender to leave native code
     //   3. send STOP (queued write-without-response), give the radio time to transmit it
-    //   4. stop connect thread
+    //   4. stop the session thread (its reconnect loop checks isRunning)
     //   5. call native Quit() only if no native write is still in flight
     // The firmware must ALSO zero its outputs on BLE disconnect and on watchdog timeout.
     // =====================================================================
@@ -1084,7 +1142,6 @@ public class GVSController : MonoBehaviour
         Thread sender = bleSenderThread;
         Thread connector = bleConnectThread;
         BLE.BLEScan scan = activeScan;
-        bleStatus = "Stopped";
 
         Thread teardown = new Thread(() =>
         {
@@ -1095,33 +1152,43 @@ public class GVSController : MonoBehaviour
                 bool senderStopped = sender == null || !sender.IsAlive || sender.Join(1000);
                 Debug.Log("[GVS] Shutdown: sender stopped = " + senderStopped);
 
-                if (!string.IsNullOrEmpty(dev) && !string.IsNullOrEmpty(svc) && !string.IsNullOrEmpty(chr))
+                // Don't overlap a reset's Quit() on the session thread (it holds this lock only briefly).
+                bool locked = false;
+                Monitor.TryEnter(nativeLock, 1000, ref locked);
+                try
                 {
-                    byte[] stopBuf = new byte[GVSPacket.Size];
-                    new GVSPacket { command = CMD_STOP }.WriteToBuffer(stopBuf);
-                    BLE.PacketWriter w = new BLE.PacketWriter(dev, svc, chr);
-                    bool ok = w.Write(stopBuf, GVSPacket.Size) || w.Write(stopBuf, GVSPacket.Size);
-                    if (ok)
-                        Debug.Log("[GVS] Shutdown: STOP queued (write-without-response: delivery is not acknowledged)");
+                    if (!string.IsNullOrEmpty(dev) && !string.IsNullOrEmpty(svc) && !string.IsNullOrEmpty(chr))
+                    {
+                        byte[] stopBuf = new byte[GVSPacket.Size];
+                        new GVSPacket { command = CMD_STOP }.WriteToBuffer(stopBuf);
+                        BLE.PacketWriter w = new BLE.PacketWriter(dev, svc, chr);
+                        bool ok = w.Write(stopBuf, GVSPacket.Size) || w.Write(stopBuf, GVSPacket.Size);
+                        if (ok)
+                            Debug.Log("[GVS] Shutdown: STOP queued (write-without-response: delivery is not acknowledged)");
+                        else
+                            Debug.LogWarning("[GVS] Shutdown: STOP write failed. Relying on firmware disconnect/watchdog. DLL: " + BLE.GetError());
+
+                        // Give Windows time to put the queued STOP on air before the link is torn down.
+                        Thread.Sleep(100);
+                    }
+
+                    if (connector != null && connector.IsAlive) connector.Join(500);
+
+                    if (senderStopped && StuckWriterCount() == 0)
+                    {
+                        Debug.Log("[GVS] Shutdown: calling native Quit()");
+                        if (bleToClose != null) bleToClose.Close();
+                        else BLE.Impl.Quit();
+                        Debug.Log("[GVS] Shutdown: native Quit() returned");
+                    }
                     else
-                        Debug.LogWarning("[GVS] Shutdown: STOP write failed. Relying on firmware disconnect/watchdog. DLL: " + BLE.GetError());
-
-                    // Give Windows time to put the queued STOP on air before the link is torn down.
-                    Thread.Sleep(100);
+                    {
+                        Debug.LogWarning("[GVS] Shutdown: a native write is still in flight; skipping Quit() to avoid a crash in the DLL.");
+                    }
                 }
-
-                if (connector != null && connector.IsAlive) connector.Join(500);
-
-                if (senderStopped && LiveStuckWriters() == 0)
+                finally
                 {
-                    Debug.Log("[GVS] Shutdown: calling native Quit()");
-                    if (bleToClose != null) bleToClose.Close();
-                    else BLE.Impl.Quit();
-                    Debug.Log("[GVS] Shutdown: native Quit() returned");
-                }
-                else
-                {
-                    Debug.LogWarning("[GVS] Shutdown: a native write is still in flight; skipping Quit() to avoid a crash in the DLL.");
+                    if (locked) Monitor.Exit(nativeLock);
                 }
             }
             catch (Exception e)
