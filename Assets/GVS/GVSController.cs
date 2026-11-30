@@ -125,6 +125,21 @@ public class GVSController : MonoBehaviour
     public int consecutiveWriteFailures;
     public int rejectedSpikes;
     public int notificationsReceived;
+    [Tooltip("Last world-space acceleration of Motion Source (m/s^2), before projecting onto the head's right axis.")]
+    public Vector3 worldAccel;
+
+    /// <summary>The sampling mode actually in use (Auto resolved).</summary>
+    public SamplingMode ActiveSamplingMode { get { return activeMode; } }
+
+    /// <summary>Seconds since the last notification from the ESP32; -1 if none yet.</summary>
+    public float SecondsSinceLastNotification
+    {
+        get
+        {
+            long t = Interlocked.Read(ref lastNotifyTicks);
+            return t == 0 ? -1f : (float)((Stopwatch.GetTimestamp() - t) / (double)Stopwatch.Frequency);
+        }
+    }
 
     [Header("Received From ESP32 (Read-Only)")]
     [Tooltip("Latest GVS packet the ESP32 sent on the notify characteristic.")]
@@ -423,6 +438,7 @@ public class GVSController : MonoBehaviour
     {
         rawLateralAccel = 0f;
         smoothedLateralAccel = 0f;
+        worldAccel = Vector3.zero;
         hasLastPosition = false;
         hasLastVelocity = false;
         hasLastRotation = false;
@@ -497,6 +513,7 @@ public class GVSController : MonoBehaviour
         // so head rotation alone cannot create fake acceleration.
         Vector3 worldAcceleration = (currentWorldVelocity - lastMotionVelocity) / dt;
         lastMotionVelocity = currentWorldVelocity;
+        worldAccel = worldAcceleration;
 
         float signal;
         if (worldAcceleration.magnitude > spikeRejectAccel)

@@ -46,8 +46,6 @@ public class GVSJoystickRampDemo : MonoBehaviour
     public Text measuredText;
     public Slider measuredSlider;
     public Text infoText;
-    [Tooltip("Also draw everything as plain text on the PC monitor (Game view). Not visible in the headset.")]
-    public bool showOnMonitor = true;
 
     [Header("Read-Only")]
     public bool controllerFound;
@@ -62,8 +60,6 @@ public class GVSJoystickRampDemo : MonoBehaviour
     private bool recenterWasDown;
     private bool panelPlaced;
     private float nextTextTime;
-    private string readout = "";
-    private GUIStyle guiStyle;
     private readonly StringBuilder sb = new StringBuilder(512);
 
     void Start()
@@ -225,20 +221,7 @@ public class GVSJoystickRampDemo : MonoBehaviour
         if (commandedText != null) commandedText.text = commanded;
         if (measuredText != null) measuredText.text = measured;
         if (infoText != null) infoText.text = info;
-
-        readout = status + "\n" + commanded + "\n" + measured + "\n" + info;
     }
 
     private static string Signed(int v) { return v > 0 ? "+" + v : v.ToString(); }
-
-    // Monitor readout. IMGUI draws on the PC screen, not inside the headset.
-    void OnGUI()
-    {
-        if (!showOnMonitor) return;
-        if (guiStyle == null)
-            guiStyle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.Max(14, Screen.height / 36) };
-        Rect r = new Rect(20, 20, Screen.width - 40, guiStyle.fontSize * 10f);
-        GUI.Box(r, GUIContent.none);
-        GUI.Label(new Rect(r.x + 10, r.y + 5, r.width - 20, r.height - 10), readout, guiStyle);
-    }
 }

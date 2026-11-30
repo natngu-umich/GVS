@@ -8,7 +8,7 @@ using UnityEngine.UI;
 /// <summary>
 /// Editor-only. Menu "GVS > Build Joystick Demo Scene" creates Assets/Scenes/GVSJoystickDemo.unity:
 ///   Main Camera (tracked by XR automatically), Directional Light,
-///   "GVS" object with GVSController + GVSJoystickRampDemo,
+///   "GVS" object with GVSController + GVSJoystickRampDemo + GVSDebugOverlay,
 ///   "GVS Panel": a world-space canvas with two sliders (commanded and measured current) and text,
 ///   already wired into GVSJoystickRampDemo. Edit the result freely afterwards.
 /// </summary>
@@ -41,7 +41,7 @@ public static class GVSDemoSceneBuilder
         gvs.manualMode = true;
         gvs.manualInputIsCurrent = true;
         GVSJoystickRampDemo demo = gvsGo.AddComponent<GVSJoystickRampDemo>();
-        demo.showOnMonitor = false; // the Game view already mirrors the headset, panel included
+        gvsGo.AddComponent<GVSDebugOverlay>(); // stats tag on the PC monitor (F1)
 
         // ---- Panel: 1000 x 640 canvas units at 1 mm each = 1.0 m x 0.64 m
         GameObject canvasGo = new GameObject("GVS Panel", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
