@@ -61,17 +61,19 @@ const int SCL_2 = 19;
 //ADC/Potentiometer Pin
 const int POT_PIN = 33;
 
+const int LED_PINS[4]  = {14, 13, 15, 16}; //red, orange, green, blue from left to right
+
 // ---------------- Buttons ----------------
 // E-stop: any GPIO. Sleep: must be an RTC GPIO (0, 2, 4, 12-15, 25-27, 32-39) to wake from deep sleep.
 // DO NOT move the sleep button to GPIO 0 while it is active-HIGH with a pull-down: GPIO 0 is a boot
 // strapping pin, and if it is LOW at reset the ESP32 boots into download mode instead of your sketch.
 // (GPIO 0 only works as an active-LOW button with a pull-up, like the board's BOOT button.)
 const int ESTOP_PIN = 23;
-const int ESTOP_ACTIVE_LEVEL = HIGH;   // HIGH when pressed, as you have it wired now
-#define SLEEP_PIN_NUM 32
+const int ESTOP_ACTIVE_LEVEL = LOW;   // HIGH when pressed, as you have it wired now
+#define SLEEP_PIN_NUM 0
 const int SLEEP_PIN = SLEEP_PIN_NUM;
 const gpio_num_t SLEEP_WAKE_GPIO = (gpio_num_t)SLEEP_PIN_NUM;   // the cast fixes "doesn't like gpio_num"
-const int SLEEP_ACTIVE_LEVEL = HIGH;
+const int SLEEP_ACTIVE_LEVEL = LOW;
 
 const uint32_t BUTTON_POLL_MS = 2;
 const uint8_t  PRESS_SAMPLES = 5;      // 5 x 2 ms = must read pressed for 10 ms (rejects noise/bounce)
@@ -465,8 +467,8 @@ void setup() {
 
   // 2. Buttons. Pull-downs so a floating pin can't read as "pressed" (add external 10k pull-downs too).
   rtc_gpio_deinit(SLEEP_WAKE_GPIO);    // hand the pin back from the RTC domain after a deep-sleep wake
-  pinMode(ESTOP_PIN, INPUT_PULLDOWN);
-  pinMode(SLEEP_PIN, INPUT_PULLDOWN);
+  pinMode(ESTOP_PIN, INPUT_PULLUP);
+  pinMode(SLEEP_PIN, INPUT_PULLUP);
 
   // 3. E-stop latch: if we e-stopped and then crashed/reset without a power cycle, stay stopped.
   if (rr == ESP_RST_POWERON) estopLatch = 0;
