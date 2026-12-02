@@ -7224,6 +7224,7 @@ GameObject:
   - component: {fileID: 616618565}
   - component: {fileID: 616618568}
   - component: {fileID: 616618569}
+  - component: {fileID: 616618570}
   m_Layer: 6
   m_Name: PlayerCar
   m_TagString: Untagged
@@ -7395,23 +7396,22 @@ MonoBehaviour:
   m_GameObject: {fileID: 616618560}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 8be754cde44775443b7d34c4a1e13536, type: 3}
+  m_Script: {fileID: 11500000, guid: 2df8f8a908a5ccc4bac2012100f0aadf, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  motionSource: {fileID: 616618561}
-  headTransform: {fileID: 1188525360}
+  motionSource: {fileID: 0}
+  headTransform: {fileID: 0}
   samplingMode: 0
   targetDeviceName: ESP32-Brocoli
   deviceId: 
   serviceUuid: 19b10000-e8f2-537e-4f6c-d104768a1214
   notifyCharacteristicUuid: 19b10001-e8f2-537e-4f6c-d104768a1214
   characteristicUuid: 19b10002-e8f2-537e-4f6c-d104768a1214
-  targetMacAddress: 20:50:0d:d9:81:92
+  targetMacAddress: 
   scanTimeoutSeconds: 8
+  notifyTimeoutSeconds: 2
   sendRateHz: 100
   staleTimeoutMs: 100
-  linkLossFailureThreshold: 10
-  writeStallTimeoutMs: 10000
   zeroOutputWhenUnfocused: 1
   accelDeadzone: 0.5
   maxExpectedAccel: 15
@@ -7429,16 +7429,23 @@ MonoBehaviour:
   manualMode: 0
   manualInput: 0
   manualRelativeToRig: 0
+  manualInputIsCurrent: 0
   rawLateralAccel: 0
   smoothedLateralAccel: 0
   targetAmplitudeSigned: 0
   currentOutputAmplitude: 0
   currentOutputDirection: 0
   isBleReady: 0
+  bleStatus: Idle
+  connectedDeviceId: 
+  connectAttempts: 0
+  sessionsStarted: 0
   measuredSendRateHz: 0
-  consecutiveWriteFailures: 0
   rejectedSpikes: 0
   notificationsReceived: 0
+  badSizePackets: 0
+  lastReceivedLength: 0
+  worldAccel: {x: 0, y: 0, z: 0}
   lastReceivedPacket:
     command: 0
     direction: 0
@@ -7446,6 +7453,27 @@ MonoBehaviour:
     amplitude: 0
   hasReceivedPacket: 0
   logReceivedPackets: 1
+--- !u!114 &616618570
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 616618560}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ca44dfd7bcfbb0240a09d4aa3844f19b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  gvs: {fileID: 0}
+  mode: 0
+  toggleKey: 282
+  toggleWithLeftStickClick: 1
+  textScale: 1
+  showGraph: 0
+  graphKey: 283
+  graphSeconds: 10
+  invertMeasured: 0
 --- !u!1 &622192817
 GameObject:
   m_ObjectHideFlags: 0

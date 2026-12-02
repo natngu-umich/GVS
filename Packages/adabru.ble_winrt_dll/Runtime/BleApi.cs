@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -9,12 +9,14 @@ using UnityEngine;
 // Facts about the specific DLL build this was checked against (from disassembly):
 //   * SendData writes with GattWriteOption.WriteWithoutResponse. A "successful" blocking
 //     write means Windows accepted/queued it, NOT that the ESP32 received it.
-//   * SendData IGNORES its `block` argument and always waits for the async write to finish.
-//   * SendData waits on a condition variable with no predicate, and the async side signals
-//     without taking the lock. A wake-up can therefore be lost and SendData can hang forever
-//     (rare). Callers must tolerate a write that never returns.
-//   * When a write fails, GetError() reports "Error subscribing to characteristic with uuid ..."
-//     (copy-paste message in the DLL). It is a WRITE failure.
+//   * SendData(block = true) waits on a condition variable with no predicate, and the async side
+//     signals without taking the lock. A wake-up can therefore be lost and SendData hangs forever.
+//   * SendData(block = false) (re-checked against the Packages/ build of the DLL) starts the
+//     write and returns at once without waiting, so it can never hang. The packet is copied into
+//     the async operation first, and the null result/signal pointers are checked before use.
+//     It always returns false, because there is no result to report.
+//   * A failed write is reported by GetError() as "Error writing value to characteristic ...".
+//   * The notification handler DROPS every notification while the quit flag (below) is set.
 //   * Quit() sets an internal quit flag that only StartDeviceScan() clears. Inside the Unity
 //     Editor the DLL stays loaded between Play sessions, so after one Quit() every later
 //     Subscribe fails unless a scan runs first. ResetNativeState() handles that.
@@ -315,16 +317,17 @@ public class BLE
         }
 
         /// <summary>
-        /// Blocking write. Returns true once Windows has accepted the write-without-response.
-        /// Can (rarely) never return; see the notes at the top of this file.
+        /// block = true: waits until Windows has accepted the write-without-response and returns
+        /// whether it succeeded. Can (rarely) never return; see the notes at the top of this file.
+        /// block = false: starts the write and returns at once; never hangs; always returns false.
         /// </summary>
-        public bool Write(byte[] data, int length)
+        public bool Write(byte[] data, int length, bool block = true)
         {
             if (data == null || length < 0 || length > MaxPayload || length > data.Length)
                 throw new ArgumentOutOfRangeException(nameof(length), "Data must be <= " + MaxPayload + " bytes.");
             Buffer.BlockCopy(data, 0, pkg.buf, 0, length);
             pkg.size = (short)length;
-            return Impl.SendData(in pkg, true);
+            return Impl.SendData(in pkg, block);
         }
     }
 
