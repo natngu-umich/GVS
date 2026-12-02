@@ -224,7 +224,13 @@ public class GVSController : MonoBehaviour
     private volatile bool appUnfocused = false;
     private int shutdownStarted = 0;
     private int senderGeneration = 0;
-    private readonly object nativeLock = new object(); // reset's Quit() vs shutdown's STOP + Quit()
+    // Static: the DLL has ONE global state shared by every GVSController. During a scene load the old
+    // scene's controller is still closing BLE while the new scene's controller starts; they must never
+    // be inside the DLL at the same time (a Quit() during another controller's connection crashes Unity).
+    private static readonly object nativeLock = new object(); // reset's Quit() vs shutdown's STOP + Quit()
+    private static Thread previousSessionThread;   // session thread of the last controller that shut down
+    private static Thread previousTeardownThread;  // its teardown thread (sends STOP, calls Quit)
+    private const int SessionExitTimeoutMs = 15000;
     private string dropReason;                 // set once per session by RequestReconnect
     private string lastFailure = "";
     private long lastNotifyTicks;              // Stopwatch ticks of the last notification
@@ -645,6 +651,16 @@ public class GVSController : MonoBehaviour
             Debug.LogError("[GVS] deviceId '" + fixedId + "' does not end with targetMacAddress '" + mac + "'. Refusing to connect to a possibly different stimulator.");
             return;
         }
+
+        // After a scene load, the previous scene's controller may still be closing BLE (finishing a
+        // service discovery, then calling Quit). Wait until it is completely out of the DLL.
+        foreach (Thread t in new[] { previousSessionThread, previousTeardownThread })
+        {
+            if (t == null) continue;
+            if (t.IsAlive) bleStatus = "Waiting for the previous scene's BLE connection to close...";
+            while (isRunning && t.IsAlive) t.Join(100);
+        }
+        if (!isRunning) return;
 
         bool first = true;
         while (isRunning)
@@ -1081,9 +1097,12 @@ public class GVSController : MonoBehaviour
     // Shutdown: strictly ordered, runs once, never freezes the main thread.
     //   1. stop producing / sending
     //   2. wait (bounded) for the sender to leave native code
-    //   3. send STOP (queued write-without-response), give the radio time to transmit it
-    //   4. stop the session thread (its reconnect loop checks isRunning)
-    //   5. call native Quit() (nothing ever waits inside the DLL's write, so this is always safe)
+    //   3. wait for the session thread to leave the DLL (it may be finishing a service discovery;
+    //      Quit() during one crashes Unity)
+    //   4. send STOP (queued write-without-response), give the radio time to transmit it
+    //   5. call native Quit()
+    // Steps 2-5 run on a teardown thread; the main thread waits at most 3 s, and the next
+    // GVSController (e.g. after a scene load) waits for the teardown before touching the DLL.
     // The firmware must ALSO zero its outputs on BLE disconnect and on watchdog timeout.
     // =====================================================================
     void OnApplicationQuit() { ShutdownBle(); }
@@ -1120,6 +1139,18 @@ public class GVSController : MonoBehaviour
                 bool senderStopped = sender == null || !sender.IsAlive || sender.Join(1000);
                 Debug.Log("[GVS] Shutdown: sender stopped = " + senderStopped);
 
+                // The session thread may be in the middle of a service discovery inside the DLL, which
+                // cannot be cancelled. Quit() during one hangs, and later crashes Unity (it clears the
+                // DLL's device cache while the discovery is still using it). The session thread checks
+                // isRunning after every step, so wait for it to finish its current step and exit.
+                bool sessionStopped = connector == null || !connector.IsAlive || connector.Join(SessionExitTimeoutMs);
+                if (!sessionStopped)
+                {
+                    Debug.LogWarning("[GVS] Shutdown: session thread still inside a BLE call after " + (SessionExitTimeoutMs / 1000) +
+                                     " s. Not calling Quit() (unsafe while it is). It was still connecting, so no current was being commanded.");
+                    return;
+                }
+
                 // Don't overlap a reset's Quit() on the session thread (it holds this lock only briefly).
                 bool locked = false;
                 Monitor.TryEnter(nativeLock, 1000, ref locked);
@@ -1141,8 +1172,6 @@ public class GVSController : MonoBehaviour
                         Thread.Sleep(100);
                     }
 
-                    if (connector != null && connector.IsAlive) connector.Join(500);
-
                     // Always: closes the device (Windows drops the link, the ESP32 disarms) and wakes any
                     // thread still waiting inside the DLL (scan / service discovery), so nothing is left
                     // stuck in native code when the Editor reloads scripts after Play.
@@ -1163,9 +1192,13 @@ public class GVSController : MonoBehaviour
         })
         { IsBackground = true, Name = "GVS BLE Teardown" };
 
+        // The next GVSController (e.g. in the scene being loaded) waits for these before touching the DLL.
+        previousSessionThread = connector;
+        previousTeardownThread = teardown;
         teardown.Start();
 
         if (!teardown.Join(3000))
-            Debug.LogWarning("[GVS] Shutdown: native teardown still blocked after 3 s - abandoning it so Unity can exit.");
+            Debug.LogWarning("[GVS] Shutdown: BLE teardown still finishing after 3 s; it continues in the background " +
+                             "and the next GVSController waits for it before connecting.");
     }
 }
