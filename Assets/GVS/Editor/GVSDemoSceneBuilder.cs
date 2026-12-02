@@ -41,6 +41,7 @@ public static class GVSDemoSceneBuilder
         gvs.manualMode = true;
         gvs.manualInputIsCurrent = true;
         GVSJoystickRampDemo demo = gvsGo.AddComponent<GVSJoystickRampDemo>();
+        demo.reverseDirection = true; // our electrodes are mounted swapped (see README section 3)
         gvsGo.AddComponent<GVSDebugOverlay>(); // stats tag on the PC monitor (F1)
 
         // ---- Panel: 1000 x 640 canvas units at 1 mm each = 1.0 m x 0.64 m
