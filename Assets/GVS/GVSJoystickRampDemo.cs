@@ -5,8 +5,8 @@ using UnityEngine.XR;
 
 /// <summary>
 /// Exhibition demo: a VR thumbstick sets the GVS current directly ("rate control").
-///   Hold right   -> current ramps toward +max (direction 1)
-///   Hold left    -> current ramps down, through 0, toward -max (direction 0)
+///   Hold right   -> current ramps toward +max (direction 1; direction 0 with Reverse Direction)
+///   Hold left    -> current ramps down, through 0, toward -max (direction 0; direction 1 with Reverse Direction)
 ///   Let go       -> current stays where it is
 ///   Hold A / X   -> back to 0 (GVSController's ramp makes the drop smooth)
 ///   Press B / Y  -> move the info panel in front of you
@@ -33,6 +33,9 @@ public class GVSJoystickRampDemo : MonoBehaviour
     [Range(0, GVSController.HardMaxAmplitudeMicroAmps)] public int demoMaxMicroAmps = GVSController.HardMaxAmplitudeMicroAmps;
     [Tooltip("Arrow keys ramp, Space resets, C re-centres the panel: for testing without the headset.")]
     public bool keyboardFallback = true;
+    [Tooltip("Swap the polarity sent for each stick direction (use when the electrodes are mounted the other way round). " +
+             "The panel stays in stick terms: right is always shown on the right.")]
+    public bool reverseDirection = false;
 
     [Header("Display (all optional)")]
     [Tooltip("World-space panel, placed in front of the head shortly after Play starts and when B / Y is pressed.")]
@@ -108,7 +111,8 @@ public class GVSJoystickRampDemo : MonoBehaviour
         commandedMicroAmps = Mathf.Clamp(commandedMicroAmps, -cap, cap);
 
         // GVSController with Manual Input Is Current: manualInput x maxAmplitude = signed uA.
-        gvs.manualInput = gvs.maxAmplitudeMicroAmps > 0 ? commandedMicroAmps / gvs.maxAmplitudeMicroAmps : 0f;
+        float sign = reverseDirection ? -1f : 1f;
+        gvs.manualInput = gvs.maxAmplitudeMicroAmps > 0 ? sign * commandedMicroAmps / gvs.maxAmplitudeMicroAmps : 0f;
 
         // Head tracking needs a moment to start, so the panel is placed after 1 s.
         if (recenter || (!panelPlaced && Time.timeSinceLevelLoad > 1f)) PlacePanel();
@@ -183,7 +187,9 @@ public class GVSJoystickRampDemo : MonoBehaviour
             bool live = gvs.hasReceivedPacket && gvs.lastReceivedPacket.command == GVSController.CMD_DATA;
             measuredSlider.minValue = -range;
             measuredSlider.maxValue = range;
-            measuredSlider.value = live ? gvs.lastReceivedPacket.amplitude : 0f;
+            // Shown in stick terms like the commanded slider, so the two handles line up when it works.
+            float sign = reverseDirection ? -1f : 1f;
+            measuredSlider.value = live ? sign * gvs.lastReceivedPacket.amplitude : 0f;
         }
     }
 
@@ -191,8 +197,10 @@ public class GVSJoystickRampDemo : MonoBehaviour
     {
         int cmd = Mathf.RoundToInt(commandedMicroAmps);
         string status = "BLE: " + gvs.bleStatus;
+        int sent = reverseDirection ? -cmd : cmd; // what actually goes in the packet (+ = direction 1)
         string commanded = "Commanded: " + Signed(cmd) + " µA  " +
-                           (cmd > 0 ? "(direction 1)" : cmd < 0 ? "(direction 0)" : "(off)") + "     range ±" + cap + " µA";
+                           (sent > 0 ? "(direction 1)" : sent < 0 ? "(direction 0)" : "(off)") +
+                           (reverseDirection ? " [reversed]" : "") + "     range ±" + cap + " µA";
 
         string measured;
         GVSController.GVSPacket p = gvs.lastReceivedPacket;

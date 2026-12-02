@@ -63,9 +63,9 @@ public static class GVSDemoSceneBuilder
 
         demo.commandedText = MakeText(p, "Commanded Label", "Commanded: 0 µA", 32, 145f, 50f, TextAnchor.MiddleLeft);
         demo.commandedSlider = MakeSlider(p, "Commanded Slider", 95f, new Color(1f, 0.6f, 0.15f));
-        MakeText(p, "Scale Left", "< direction 0", 22, 55f, 30f, TextAnchor.MiddleLeft);
+        MakeText(p, "Scale Left", "< stick left", 22, 55f, 30f, TextAnchor.MiddleLeft);
         MakeText(p, "Scale Zero", "0", 22, 55f, 30f, TextAnchor.MiddleCenter);
-        MakeText(p, "Scale Right", "direction 1 >", 22, 55f, 30f, TextAnchor.MiddleRight);
+        MakeText(p, "Scale Right", "stick right >", 22, 55f, 30f, TextAnchor.MiddleRight);
 
         demo.measuredText = MakeText(p, "Measured Label", "Measured by ESP32: nothing received yet", 30, -10f, 50f, TextAnchor.MiddleLeft);
         demo.measuredSlider = MakeSlider(p, "Measured Slider", -60f, new Color(0.3f, 0.8f, 1f));
