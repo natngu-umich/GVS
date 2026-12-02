@@ -80,6 +80,8 @@ public class CarController : MonoBehaviour
         {
             endCam.SetActive(true);
             carCam.SetActive(false);
+            // GVS: the player no longer sees the car move, so ramp the current to zero (the BLE link stays up).
+            GVSController gvs = player.GetComponent<GVSController>(); if (gvs != null) gvs.enabled = false;
         }
 
         // Unrolls car if it is rolled over
@@ -102,6 +104,9 @@ public class CarController : MonoBehaviour
             player.position = carData.lastCp.position;
             player.rotation = Quaternion.Euler(carData.lastCp.eulerAngles.x, player.eulerAngles.y, carData.lastCp.eulerAngles.z);
             Debug.Log("Car unrolled to last checkpoint.");
+            // GVS: the jump to the checkpoint must not be read as an acceleration.
+            GVSController gvs = player.GetComponent<GVSController>();
+            if (gvs != null) gvs.ResetKinematicsState();
         }
 
         // 5. Save the state for the next frame

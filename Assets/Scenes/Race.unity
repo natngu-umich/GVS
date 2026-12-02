@@ -7399,8 +7399,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2df8f8a908a5ccc4bac2012100f0aadf, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  motionSource: {fileID: 0}
-  headTransform: {fileID: 0}
+  motionSource: {fileID: 616618561}
+  headTransform: {fileID: 1188525360}
   samplingMode: 0
   targetDeviceName: ESP32-Brocoli
   deviceId: 
@@ -7452,7 +7452,7 @@ MonoBehaviour:
     frequency: 0
     amplitude: 0
   hasReceivedPacket: 0
-  logReceivedPackets: 1
+  logReceivedPackets: 0
 --- !u!114 &616618570
 MonoBehaviour:
   m_ObjectHideFlags: 0
