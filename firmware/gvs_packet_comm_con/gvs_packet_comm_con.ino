@@ -466,9 +466,12 @@ void UnityReadTask(void* parameter) {
   }
 }
 
+static volatile int pot_raw;
+
+
 void PotTask(void* parameter) {
   for (;;) {
-    int pot_raw = analogRead(POT_PIN);
+    pot_raw = analogRead(POT_PIN);
     float pot_percent = pot_raw / (float)ADC_MAX;
     if (pot_percent < POT_MIN) pot_percent = POT_MIN;
     last_pot = pot_percent;
@@ -494,11 +497,11 @@ void StatusTask(void* parameter) {
     }
 
         // Battery voltage (through divider)
-    int   battRaw    = 0;
-    float battPinV   = readBatteryPinMilliVolts(&battRaw) / 1000.0;  // volts at the ADC pin
-    float battVolts  = battPinV * BATT_DIV_RATIO;                    // actual battery voltage
-    float batt_percentage = (battVolts - 3.8) * (100) / (0.4);
-
+    // int   battRaw    = 0;
+    // float battPinV   = readBatteryPinMilliVolts(&battRaw) / 1000.0;  // volts at the ADC pin
+    // float battVolts  = battPinV * BATT_DIV_RATIO;                    // actual battery voltage
+    // float batt_percentage = (battVolts - 3.8) * (100) / (0.4);
+    float batt_percentage = 0;
 
     float curr = (float)readCurrent_uA();
     output_uA = curr;
@@ -521,25 +524,31 @@ void StatusTask(void* parameter) {
       Serial.print(prev_actual_amp);
       Serial.print(" dac_out: ");
       Serial.print(last_dac_out);
+
+      Serial.print(" pot raw: ");
+      Serial.print(pot_raw);
+      Serial.print( " last pot: ");
+      Serial.print(last_pot);
       Serial.print(" scaled pot: ");
       Serial.print(scaled_pot);
-      Serial.print(" dir: ");
-      Serial.print(unity_dir);
-      Serial.print(" dacFails: ");
-      Serial.println(dacWriteFails);
-      Serial.print(" ON led: ");
-      Serial.print(led_on_idx);
-      Serial.print(" OFF led: ");
-      Serial.print(led_off_idx);
-      Serial.print( " led state: ");
-      Serial.print(led_state);
 
-      Serial.print(" blink speed: ");
-      Serial.println(blink_speed);
-      Serial.print(" battery voltage: ");
-      Serial.print(battVolts);
-      Serial.print(" battery percentage: ");
-      Serial.print(batt_percentage);
+      // Serial.print(" dir: ");
+      // Serial.print(unity_dir);
+      // Serial.print(" dacFails: ");
+      // Serial.println(dacWriteFails);
+      // Serial.print(" ON led: ");
+      // Serial.print(led_on_idx);
+      // Serial.print(" OFF led: ");
+      // Serial.print(led_off_idx);
+      // Serial.print( " led state: ");
+      // Serial.print(led_state);
+
+      // Serial.print(" blink speed: ");
+      // Serial.println(blink_speed);
+      // Serial.print(" battery voltage: ");
+      // Serial.print(battVolts);
+      // Serial.print(" battery percentage: ");
+      // Serial.print(batt_percentage);
       Serial.print("\n");
 
     }
