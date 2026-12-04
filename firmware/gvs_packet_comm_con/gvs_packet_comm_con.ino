@@ -29,10 +29,11 @@ enum : uint8_t { CMD_STOP = 0,
 struct __attribute__((packed)) GVSPacket {
   uint8_t command;    // 0 = STOP, 1 = START, 2 = DATA
   uint8_t direction;  // 0 / 1 polarity
-  int32_t frequency;  // currently unused (DC)
+  int32_t frequency;  // from unity is unused, to unity is pot dialing
   int32_t amplitude;  // microamps
+  uint8_t battery;    //from unity is unused, to unity is battery percentage estimate
 };
-static_assert(sizeof(GVSPacket) == 10, "GVSPacket must be exactly 10 bytes");
+static_assert(sizeof(GVSPacket) == 11, "GVSPacket must be exactly 11 bytes");
 
 // ---------------- Hardware mapping: FILL THESE IN FOR YOUR CIRCUIT ----------------
 // NOTE: 0.000805 is 3.3/4096 = VOLTS per DAC count, not microamps, and this constant is not used.
@@ -65,9 +66,12 @@ const int POT_PIN = 33;
 
 const int ESTOP_LED_PIN = 14;
 const gpio_num_t ESTOP_LED_GPIO = (gpio_num_t)ESTOP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
-const int SLEEP_LED_PIN = 13;
-const gpio_num_t SLEEP_LED_GPIO = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
-const int LED_PIN[4] = { 14, 13, 15, 25 };  //red, orange, green, blue from left to right //34 should be 16!!!
+// const int SLEEP_LED_PIN = 13;
+// const gpio_num_t SLEEP_LED_GPIO = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
+const int LED_PIN[4] = { 14, 13, 15, 16 };  //red, orange, green, blue from left to right //34 should be 16!!!
+
+const int BATT_PIN = 32;   // ADC1_CH4, fed from battery through a voltage divider
+
 
 // ---------------- Buttons ----------------
 // E-stop: any GPIO. Sleep: must be an RTC GPIO (0, 2, 4, 12-15, 25-27, 32-39) to wake from deep sleep.
@@ -75,11 +79,11 @@ const int LED_PIN[4] = { 14, 13, 15, 25 };  //red, orange, green, blue from left
 // strapping pin, and if it is LOW at reset the ESP32 boots into download mode instead of your sketch.
 // (GPIO 0 only works as an active-LOW button with a pull-up, like the board's BOOT button.)
 const int ESTOP_PIN = 23;
-const int ESTOP_ACTIVE_LEVEL = HIGH; //CHANGE TO LOW
-#define SLEEP_PIN_NUM 32; //IRL IS 0
-const int SLEEP_PIN = SLEEP_PIN_NUM;
-const gpio_num_t SLEEP_WAKE_GPIO = (gpio_num_t)SLEEP_PIN_NUM;  // the cast fixes "doesn't like gpio_num"
-const int SLEEP_ACTIVE_LEVEL = HIGH; //CHANGE TO OW
+const int ESTOP_ACTIVE_LEVEL = LOW; //CHANGE TO LOW
+// #define SLEEP_PIN_NUM 32; //IRL IS 0
+// const int SLEEP_PIN = SLEEP_PIN_NUM;
+// const gpio_num_t SLEEP_WAKE_GPIO = (gpio_num_t)SLEEP_PIN_NUM;  // the cast fixes "doesn't like gpio_num"
+// const int SLEEP_ACTIVE_LEVEL = HIGH; //CHANGE TO LOW
 
 const uint32_t BUTTON_POLL_MS = 2;
 const uint8_t PRESS_SAMPLES = 5;     // 5 x 2 ms = must read pressed for 10 ms (rejects noise/bounce)
@@ -91,6 +95,15 @@ const float DAC_VREF = 3.3;
 
 const int ADC_MAX = 4095;
 const float ADC_REF_VOLT = 3.3;
+
+// ---------- Battery divider settings ----------
+// Divider: Battery+ --[R_TOP]--+--[R_BOTTOM]-- GND, with the midpoint going to IO32.
+// *** Change these to match your actual resistor values (ohms). ***
+const float BATT_R_TOP    = 100000.0;  // resistor from battery+ to the ADC pin
+const float BATT_R_BOTTOM = 100000.0;  // resistor from the ADC pin to ground
+const float BATT_DIV_RATIO = (BATT_R_TOP + BATT_R_BOTTOM) / BATT_R_BOTTOM;  // Vbatt = Vpin * ratio
+const int   BATT_SAMPLES   = 16;       // readings averaged per measurement (reduces ADC noise)
+
 
 #define STATUS_TASK_PERIOD_MS 12  // ms
 
@@ -171,6 +184,19 @@ static volatile int32_t led_on_idx = 2; //green one as default
 static volatile int32_t led_off_idx = 3;
 static volatile bool led_state = 0;
 
+// Average several ADC readings on the battery pin.
+// Returns the pin voltage in millivolts (uses the ESP32's factory calibration
+// when available) and optionally the averaged raw count.
+float readBatteryPinMilliVolts(int *rawOut = nullptr) {
+  uint32_t mvSum  = 0;
+  uint32_t rawSum = 0;
+  for (int i = 0; i < BATT_SAMPLES; i++) {
+    mvSum  += analogReadMilliVolts(BATT_PIN);
+    rawSum += analogRead(BATT_PIN);
+  }
+  if (rawOut) *rawOut = rawSum / BATT_SAMPLES;
+  return (float) mvSum / BATT_SAMPLES;
+}
 
 // ---------------- Boot helpers ----------------
 
@@ -243,8 +269,8 @@ void print_wakeup_reason() {
 // One routine for both. Never returns.
 //   isSleepMode = false -> e-stop: latch, no wake source, needs a power cycle (or EN button)
 //   isSleepMode = true  -> sleep:  wake on the sleep button; waking reboots through setup()
-void shutdownAndSleep(bool isSleepMode) {
-  if (!isSleepMode) estopLatch = ESTOP_MAGIC;
+void shutdownAndSleep() {
+  estopLatch = ESTOP_MAGIC;
 
   // 1. Zero the output. Only writeHardwareTask touches the DAC, so it can't overwrite our zero
   //    with a stale ramp value afterwards. Wait until it reports a SUCCESSFUL zero write.
@@ -261,7 +287,7 @@ void shutdownAndSleep(bool isSleepMode) {
       Serial.println("WARNING: DAC zero write not confirmed - still retrying. Use the hardware cutoff.");
     }
   }
-  Serial.println(isSleepMode ? "SLEEP: output at zero" : "E-STOP: output at zero");
+  Serial.println("E-STOP: output at zero");
 
   // 2. Let StatusTask park itself so it isn't mid-notify when BLE is shut down.
   for (int i = 0; i < 50 && !statusParked; i++) vTaskDelay(pdMS_TO_TICKS(2));
@@ -269,7 +295,7 @@ void shutdownAndSleep(bool isSleepMode) {
   // 3. Tell Unity, then shut BLE down cleanly (scheduler stays RUNNING - BLE needs it).
   if (bleStarted) {
     if (deviceConnected && pSensorCharacteristic != nullptr) {
-      GVSPacket p = { CMD_STOP, 0, 0, 0 };
+      GVSPacket p = { CMD_STOP, 0, 0, 0, 0 };
       pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
       vTaskDelay(pdMS_TO_TICKS(30));  // give the notification time to go out
@@ -282,43 +308,34 @@ void shutdownAndSleep(bool isSleepMode) {
     BLEDevice::deinit(false);
   }
 
-  //3.5 LEDs
-  int button_led_pin = ESTOP_LED_PIN;
-  gpio_num_t button_led_gpio = (gpio_num_t)ESTOP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
-
-  if (isSleepMode) {
-    button_led_pin = SLEEP_LED_PIN;
-    button_led_gpio = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
-  }
 
   digitalWrite(LED_PIN[2], LOW);
-  rtc_gpio_init(button_led_gpio);
-  rtc_gpio_set_direction(button_led_gpio, RTC_GPIO_MODE_OUTPUT_ONLY);
-  rtc_gpio_set_level(button_led_gpio, 1);
+  rtc_gpio_init(ESTOP_LED_GPIO);
+  rtc_gpio_set_direction(ESTOP_LED_GPIO, RTC_GPIO_MODE_OUTPUT_ONLY);
+  rtc_gpio_set_level(ESTOP_LED_GPIO, 1);
 
-  rtc_gpio_hold_en(button_led_gpio);
+  rtc_gpio_hold_en(ESTOP_LED_GPIO);
   //gpio_deep_sleep_hold_en();
 
 
 
   // 4. Wake source (sleep mode only).
-  if (isSleepMode) {
-    // Wait until the button has been released for 50 ms, or we'd wake straight back up.
-    uint8_t released = 0;
-    while (released < RELEASE_SAMPLES) {
-      released = (digitalRead(SLEEP_PIN) != SLEEP_ACTIVE_LEVEL) ? released + 1 : 0;
-      vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
-    }
+  // if (isSleepMode) {
+  //   // Wait until the button has been released for 50 ms, or we'd wake straight back up.
+  //   uint8_t released = 0;
+  //   while (released < RELEASE_SAMPLES) {
+  //     released = (digitalRead(SLEEP_PIN) != SLEEP_ACTIVE_LEVEL) ? released + 1 : 0;
+  //     vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
+  //   }
 
-    rtc_gpio_pullup_dis(SLEEP_WAKE_GPIO);
-    rtc_gpio_pulldown_en(SLEEP_WAKE_GPIO);
-    esp_sleep_enable_ext0_wakeup(SLEEP_WAKE_GPIO, SLEEP_ACTIVE_LEVEL);
-    Serial.println("Entering sleep - press the sleep button to wake (device restarts, Unity must reconnect).");
-  } 
-  else { //ESTOP
-    Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
-  }
-
+  //   rtc_gpio_pullup_dis(SLEEP_WAKE_GPIO);
+  //   rtc_gpio_pulldown_en(SLEEP_WAKE_GPIO);
+  //   esp_sleep_enable_ext0_wakeup(SLEEP_WAKE_GPIO, SLEEP_ACTIVE_LEVEL);
+  //   Serial.println("Entering sleep - press the sleep button to wake (device restarts, Unity must reconnect).");
+  // } 
+  // else { //ESTOP
+  // }
+  Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
   Serial.flush();
   esp_deep_sleep_start();
   for (;;) {}  // not reached
@@ -333,20 +350,20 @@ void buttonTask(void* parameter) {
   for (;;) {
     // E-stop is level-triggered: if it's held, we stop, every time.
     if (digitalRead(ESTOP_PIN) == ESTOP_ACTIVE_LEVEL) {
-      if (++estopCount >= PRESS_SAMPLES) shutdownAndSleep(false);
+      if (++estopCount >= PRESS_SAMPLES) shutdownAndSleep();
     } else {
       estopCount = 0;
     }
 
-    // Sleep is edge-triggered: released for 50 ms, then pressed for 10 ms.
-    if (digitalRead(SLEEP_PIN) == SLEEP_ACTIVE_LEVEL) {
-      sleepReleasedCount = 0;
-      if (sleepArmed && ++sleepCount >= PRESS_SAMPLES) shutdownAndSleep(true);
-    } else {
-      sleepCount = 0;
-      if (sleepReleasedCount < RELEASE_SAMPLES) sleepReleasedCount++;
-      else sleepArmed = true;
-    }
+    // // Sleep is edge-triggered: released for 50 ms, then pressed for 10 ms.
+    // if (digitalRead(SLEEP_PIN) == SLEEP_ACTIVE_LEVEL) {
+    //   sleepReleasedCount = 0;
+    //   if (sleepArmed && ++sleepCount >= PRESS_SAMPLES) shutdownAndSleep(true);
+    // } else {
+    //   sleepCount = 0;
+    //   if (sleepReleasedCount < RELEASE_SAMPLES) sleepReleasedCount++;
+    //   else sleepArmed = true;
+    // }
 
     vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
   }
@@ -472,6 +489,13 @@ void StatusTask(void* parameter) {
       wasConnected = connected;
     }
 
+        // Battery voltage (through divider)
+    int   battRaw    = 0;
+    float battPinV   = readBatteryPinMilliVolts(&battRaw) / 1000.0;  // volts at the ADC pin
+    float battVolts  = battPinV * BATT_DIV_RATIO;                    // actual battery voltage
+    float batt_percentage = (battVolts - 3.8) * (100) / (0.4);
+
+
     float curr = (float)readCurrent_uA();
     output_uA = curr;
 
@@ -481,32 +505,38 @@ void StatusTask(void* parameter) {
         CMD_DATA,
         (uint8_t)(lastDir > 0 ? 1 : 0),
         (int32_t)scaled_pot,  // frequency field reused for pot %
-        (int32_t)curr         // measured microamps
+        (int32_t)curr,         // measured microamps
+        (uint8_t)batt_percentage 
       };
       pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
 
-      Serial.print("unity val: ");
-      Serial.print(unity_amp);
-      Serial.print(" signed val: ");
-      Serial.print(prev_actual_amp);
-      Serial.print(" dac_out: ");
-      Serial.print(last_dac_out);
-      Serial.print(" scaled pot: ");
-      Serial.print(scaled_pot);
-      Serial.print(" dir: ");
-      Serial.print(unity_dir);
+      // Serial.print("unity val: ");
+      // Serial.print(unity_amp);
+      // Serial.print(" signed val: ");
+      // Serial.print(prev_actual_amp);
+      // Serial.print(" dac_out: ");
+      // Serial.print(last_dac_out);
+      // Serial.print(" scaled pot: ");
+      // Serial.print(scaled_pot);
+      // Serial.print(" dir: ");
+      // Serial.print(unity_dir);
       // Serial.print(" dacFails: ");
       // Serial.println(dacWriteFails);
-      Serial.print(" ON led: ");
-      Serial.print(led_on_idx);
-      Serial.print(" OFF led: ");
-      Serial.print(led_off_idx);
-      Serial.print( " led state: ");
-      Serial.print(led_state);
+      // Serial.print(" ON led: ");
+      // Serial.print(led_on_idx);
+      // Serial.print(" OFF led: ");
+      // Serial.print(led_off_idx);
+      // Serial.print( " led state: ");
+      // Serial.print(led_state);
 
-      Serial.print(" blink speed: ");
-      Serial.println(blink_speed);
+      // Serial.print(" blink speed: ");
+      // Serial.println(blink_speed);
+      Serial.print(" battery voltage: ");
+      Serial.print(battVolts);
+      Serial.print(" battery percentage: ");
+      Serial.print(batt_percentage);
+      Serial.print("\n");
 
     }
 
@@ -517,7 +547,8 @@ void StatusTask(void* parameter) {
 
 void setup() {
   // 1. Zero the DAC before ANYTHING else. The MCP4725 doesn't reset with the ESP32.
-  bool dacOk = dacZeroAtBoot();
+  //bool dacOk = dacZeroAtBoot();
+  bool dacOk = true;
   last_dac_out = dacOk ? DAC_ZERO : -1;
 
   Serial.begin(115200);
@@ -569,7 +600,7 @@ if (estopLatch == ESTOP_MAGIC ||
   //pinMode(LED_PIN[1], OUTPUT);
   pinMode(LED_PIN[2], OUTPUT);
   pinMode(LED_PIN[3], OUTPUT);
-  //digitalWrite(LED_PIN[1], LOW);
+  digitalWrite(LED_PIN[1], LOW);
   digitalWrite(LED_PIN[2], HIGH); //always on green LED 
   digitalWrite(LED_PIN[3], LOW);
 
@@ -580,6 +611,11 @@ if (estopLatch == ESTOP_MAGIC ||
   analogReadResolution(12);
   pinMode(POT_PIN, INPUT);
   last_pot = 1;
+
+  // Battery sense pin: 11 dB attenuation gives roughly a 0-3.1 V input range.
+  // Make sure the divider keeps the pin voltage below ~3.1 V at full battery.
+  pinMode(BATT_PIN, INPUT);
+  analogSetPinAttenuation(BATT_PIN, ADC_11db);
 
   cmdQueue = xQueueCreate(1, sizeof(GVSPacket));
 
