@@ -68,7 +68,7 @@ const int ESTOP_LED_PIN = 14;
 const gpio_num_t ESTOP_LED_GPIO = (gpio_num_t)ESTOP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
 // const int SLEEP_LED_PIN = 13;
 // const gpio_num_t SLEEP_LED_GPIO = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
-const int LED_PIN[4] = { 14, 13, 15, 16 };  //red, orange, green, blue from left to right //34 should be 16!!!
+const int LED_PIN[3] = {13, 15, 16 };  //orange, green, blue from left to right //34 should be 16!!!
 
 const int BATT_PIN = 32;   // ADC1_CH4, fed from battery through a voltage divider
 
@@ -78,7 +78,7 @@ const int BATT_PIN = 32;   // ADC1_CH4, fed from battery through a voltage divid
 // DO NOT move the sleep button to GPIO 0 while it is active-HIGH with a pull-down: GPIO 0 is a boot
 // strapping pin, and if it is LOW at reset the ESP32 boots into download mode instead of your sketch.
 // (GPIO 0 only works as an active-LOW button with a pull-up, like the board's BOOT button.)
-const int ESTOP_PIN = 23;
+const int ESTOP_PIN = 26;
 const int ESTOP_ACTIVE_LEVEL = LOW; //CHANGE TO LOW
 // #define SLEEP_PIN_NUM 32; //IRL IS 0
 // const int SLEEP_PIN = SLEEP_PIN_NUM;
@@ -120,7 +120,7 @@ volatile uint32_t dacWriteFails = 0;
 volatile bool outputInhibit = false;  // set by e-stop/sleep: writeHardwareTask forces DAC_ZERO
 volatile bool dacAtZero = false;      // set by writeHardwareTask once the zero write SUCCEEDED
 volatile bool shuttingDown = false;   // stops BLE activity / advertising
-volatile bool statusParked = false;   // StatusTask has stopped touching BLE/Serial
+volatile bool statusParked = false;   // StatusTask has stopped touching BLE///Serial
 bool bleStarted = false;
 
 // E-stop latch. Survives a crash/software reset (so a crash during shutdown can't "undo" the e-stop),
@@ -180,8 +180,8 @@ static volatile int32_t unity_amp = 0;
 static volatile uint8_t unity_dir = 0;
 
 static volatile int32_t blink_speed = 0;
-static volatile int32_t led_on_idx = 2; //green one as default
-static volatile int32_t led_off_idx = 3;
+static volatile int32_t led_on_idx = 1; //green one as default
+static volatile int32_t led_off_idx = 2;
 static volatile bool led_state = 0;
 
 // Average several ADC readings on the battery pin.
@@ -254,15 +254,15 @@ static const char* resetReasonStr(esp_reset_reason_t r) {
   }
 }
 
-// void print_wakeup_reason() {
-//   esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
-//   switch (wakeup_reason) {
-//     case ESP_SLEEP_WAKEUP_EXT0: Serial.println("Wakeup caused by sleep button (EXT0)"); break;
-//     case ESP_SLEEP_WAKEUP_EXT1: Serial.println("Wakeup caused by EXT1"); break;
-//     case ESP_SLEEP_WAKEUP_TIMER: Serial.println("Wakeup caused by timer"); break;
-//     default: Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
-//   }
-// }
+void print_wakeup_reason() {
+  esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
+  switch (wakeup_reason) {
+    case ESP_SLEEP_WAKEUP_EXT0: //Serial.println("Wakeup caused by sleep button (EXT0)"); break;
+    case ESP_SLEEP_WAKEUP_EXT1: //Serial.println("Wakeup caused by EXT1"); break;
+    case ESP_SLEEP_WAKEUP_TIMER: //Serial.println("Wakeup caused by timer"); break;
+    default: //Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
+  }
+}
 
 
 // ---------------- E-stop / sleep ----------------
@@ -283,11 +283,11 @@ void shutdownAndSleep() {
   while (!dacAtZero) {
     vTaskDelay(pdMS_TO_TICKS(2));
     waited += 2;
-    // if (waited % 500 == 0) {
-    //   Serial.println("WARNING: DAC zero write not confirmed - still retrying. Use the hardware cutoff.");
-    // }
+    if (waited % 500 == 0) {
+      //Serial.println("WARNING: DAC zero write not confirmed - still retrying. Use the hardware cutoff.");
+    }
   }
-//  Serial.println("E-STOP: output at zero");
+//Serial.println("E-STOP: output at zero");
 
   // 2. Let StatusTask park itself so it isn't mid-notify when BLE is shut down.
   for (int i = 0; i < 50 && !statusParked; i++) vTaskDelay(pdMS_TO_TICKS(2));
@@ -309,7 +309,11 @@ void shutdownAndSleep() {
   }
 
 
+  digitalWrite(LED_PIN[0], LOW);
+  digitalWrite(LED_PIN[1], LOW);
   digitalWrite(LED_PIN[2], LOW);
+
+
   rtc_gpio_init(ESTOP_LED_GPIO);
   rtc_gpio_set_direction(ESTOP_LED_GPIO, RTC_GPIO_MODE_OUTPUT_ONLY);
   rtc_gpio_set_level(ESTOP_LED_GPIO, 1);
@@ -331,12 +335,12 @@ void shutdownAndSleep() {
   //   rtc_gpio_pullup_dis(SLEEP_WAKE_GPIO);
   //   rtc_gpio_pulldown_en(SLEEP_WAKE_GPIO);
   //   esp_sleep_enable_ext0_wakeup(SLEEP_WAKE_GPIO, SLEEP_ACTIVE_LEVEL);
-  //   Serial.println("Entering sleep - press the sleep button to wake (device restarts, Unity must reconnect).");
+  //   //Serial.println("Entering sleep - press the sleep button to wake (device restarts, Unity must reconnect).");
   // } 
   // else { //ESTOP
   // }
-  // Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
-  // Serial.flush();
+  //Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
+  //Serial.flush();
   esp_deep_sleep_start();
   for (;;) {}  // not reached
 }
@@ -417,8 +421,8 @@ void writeHardwareTask(void* parameter) {
 
 void writeLEDTask(void* parameter) {
   for(;;){
-    led_on_idx = unity_dir > 0 ? 1 : 3; 
-    led_off_idx = unity_dir > 0 ? 3 : 1; 
+    led_on_idx = unity_dir > 0 ? 0 : 2; 
+    led_off_idx = unity_dir > 0 ? 2 : 0; 
     blink_speed = unity_amp > 1500 ? 100 : 200; //blink faster if turning more (1/5 of a second vs 1/10 of a second)
 
     TickType_t toggle_ticks = pdMS_TO_TICKS(blink_speed);
@@ -478,14 +482,14 @@ void StatusTask(void* parameter) {
   TickType_t lastWake = xTaskGetTickCount();
 
   for (;;) {
-    if (shuttingDown) {  // stop touching BLE/Serial so shutdown can take them over
+    if (shuttingDown) {  // stop touching BLE///Serial so shutdown can take them over
       statusParked = true;
       vTaskSuspend(NULL);
     }
 
     bool connected = deviceConnected;
     if (connected != wasConnected) {
-    //  Serial.println(connected ? "Device connected" : "Device disconnected, advertising");
+      //Serial.println(connected ? "Device connected" : "Device disconnected, advertising");
       wasConnected = connected;
     }
 
@@ -511,32 +515,32 @@ void StatusTask(void* parameter) {
       pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
 
-      // Serial.print("unity val: ");
-      // Serial.print(unity_amp);
-      // Serial.print(" signed val: ");
-      // Serial.print(prev_actual_amp);
-      // Serial.print(" dac_out: ");
-      // Serial.print(last_dac_out);
-      // Serial.print(" scaled pot: ");
-      // Serial.print(scaled_pot);
-      // Serial.print(" dir: ");
-      // Serial.print(unity_dir);
-      // Serial.print(" dacFails: ");
-      // Serial.println(dacWriteFails);
-      // Serial.print(" ON led: ");
-      // Serial.print(led_on_idx);
-      // Serial.print(" OFF led: ");
-      // Serial.print(led_off_idx);
-      // Serial.print( " led state: ");
-      // Serial.print(led_state);
+      //Serial.print("unity val: ");
+      //Serial.print(unity_amp);
+      //Serial.print(" signed val: ");
+      //Serial.print(prev_actual_amp);
+      //Serial.print(" dac_out: ");
+      //Serial.print(last_dac_out);
+      //Serial.print(" scaled pot: ");
+      //Serial.print(scaled_pot);
+      //Serial.print(" dir: ");
+      //Serial.print(unity_dir);
+      //Serial.print(" dacFails: ");
+      //Serial.println(dacWriteFails);
+      //Serial.print(" ON led: ");
+      //Serial.print(led_on_idx);
+      //Serial.print(" OFF led: ");
+      //Serial.print(led_off_idx);
+      //Serial.print( " led state: ");
+      //Serial.print(led_state);
 
-      // Serial.print(" blink speed: ");
-      // Serial.println(blink_speed);
-      // Serial.print(" battery voltage: ");
-      // Serial.print(battVolts);
-      // Serial.print(" battery percentage: ");
-      // Serial.print(batt_percentage);
-      // Serial.print("\n");
+      //Serial.print(" blink speed: ");
+      //Serial.println(blink_speed);
+      //Serial.print(" battery voltage: ");
+      //Serial.print(battVolts);
+      //Serial.print(" battery percentage: ");
+      //Serial.print(batt_percentage);
+      //Serial.print("\n");
 
     }
 
@@ -550,13 +554,15 @@ void setup() {
   bool dacOk = dacZeroAtBoot();
   last_dac_out = dacOk ? DAC_ZERO : -1;
 
-//  Serial.begin(115200);
+  pinMode(ESTOP_PIN, INPUT_PULLUP);
+
+  //Serial.begin(115200);
   esp_reset_reason_t rr = esp_reset_reason();
-//  Serial.printf("\nReset reason: %s\n", resetReasonStr(rr));
-  //print_wakeup_reason();  // must come after Serial.begin, or it prints nothing
+  //Serial.printf("\nReset reason: %s\n", resetReasonStr(rr));
+  print_wakeup_reason();  // must come after //Serial.begin, or it prints nothing
 
   while (!dacOk) {
-  //  Serial.println("FATAL: MCP4725 not responding on Wire1 - output NOT confirmed at zero. Retrying...");
+  //Serial.println("FATAL: MCP4725 not responding on Wire1 - output NOT confirmed at zero. Retrying...");
     delay(500);
     dacOk = dacZeroAtBoot();
     if (dacOk) last_dac_out = DAC_ZERO;
@@ -566,11 +572,11 @@ void setup() {
 #if PROGRAM_DAC_EEPROM_ZERO
   if (dac.setVoltage(DAC_ZERO, true)) {
     delay(50);
-  //  Serial.println("EEPROM written: MCP4725 will power up at DAC_ZERO. Set PROGRAM_DAC_EEPROM_ZERO back to 0.");
+    //Serial.println("EEPROM written: MCP4725 will power up at DAC_ZERO. Set PROGRAM_DAC_EEPROM_ZERO back to 0.");
   } 
-  // else {
-  // //  Serial.println("EEPROM write FAILED");
-  // }
+  else {
+    //Serial.println("EEPROM write FAILED");
+  }
 #endif
 
 if (rr == ESP_RST_POWERON) estopLatch = 0;
@@ -582,7 +588,7 @@ if (estopLatch == ESTOP_MAGIC ||
 
     estopLatch = ESTOP_MAGIC;
 
-    // Re-enable E-stop indicator
+    rtc_gpio_hold_dis(ESTOP_LED_GPIO);
     rtc_gpio_init(ESTOP_LED_GPIO);
     rtc_gpio_set_direction(
         ESTOP_LED_GPIO,
@@ -591,18 +597,20 @@ if (estopLatch == ESTOP_MAGIC ||
     rtc_gpio_set_level(ESTOP_LED_GPIO, 1);
     rtc_gpio_hold_en(ESTOP_LED_GPIO);
 
-    // Serial.println("E-STOP active/latched at boot - output held at zero.");
-    // Serial.flush();
-
     esp_deep_sleep_start();
 }
 
-  //pinMode(LED_PIN[1], OUTPUT);
+  rtc_gpio_hold_dis(ESTOP_LED_GPIO);
+  rtc_gpio_deinit(ESTOP_LED_GPIO);
+  pinMode(ESTOP_LED_PIN, OUTPUT);
+  digitalWrite(ESTOP_LED_PIN, LOW);
+
+  pinMode(LED_PIN[0], OUTPUT);
+  pinMode(LED_PIN[1], OUTPUT);
   pinMode(LED_PIN[2], OUTPUT);
-  pinMode(LED_PIN[3], OUTPUT);
-  digitalWrite(LED_PIN[1], LOW);
-  digitalWrite(LED_PIN[2], HIGH); //always on green LED 
-  digitalWrite(LED_PIN[3], LOW);
+  digitalWrite(LED_PIN[0], LOW);
+  digitalWrite(LED_PIN[1], HIGH); //always on green LED 
+  digitalWrite(LED_PIN[2], LOW);
 
   //INA219 Current Sensor Setup
   ina219Init();
@@ -643,7 +651,7 @@ if (estopLatch == ESTOP_MAGIC ||
   pAdvertising->setMinPreferred(0x0);
   BLEDevice::startAdvertising();
   bleStarted = true;
-//  Serial.println("Waiting a client connection to notify...");
+  //Serial.println("Waiting a client connection to notify...");
 
   // Tasks (all core 1). buttonTask is highest so a press is seen within ~10 ms.
   xTaskCreatePinnedToCore(buttonTask, "buttonTask", 8192, NULL, 6, NULL, 1);
