@@ -254,15 +254,15 @@ static const char* resetReasonStr(esp_reset_reason_t r) {
   }
 }
 
-void print_wakeup_reason() {
-  esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
-  switch (wakeup_reason) {
-    case ESP_SLEEP_WAKEUP_EXT0: Serial.println("Wakeup caused by sleep button (EXT0)"); break;
-    case ESP_SLEEP_WAKEUP_EXT1: Serial.println("Wakeup caused by EXT1"); break;
-    case ESP_SLEEP_WAKEUP_TIMER: Serial.println("Wakeup caused by timer"); break;
-    default: Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
-  }
-}
+// void print_wakeup_reason() {
+//   esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
+//   switch (wakeup_reason) {
+//     case ESP_SLEEP_WAKEUP_EXT0: Serial.println("Wakeup caused by sleep button (EXT0)"); break;
+//     case ESP_SLEEP_WAKEUP_EXT1: Serial.println("Wakeup caused by EXT1"); break;
+//     case ESP_SLEEP_WAKEUP_TIMER: Serial.println("Wakeup caused by timer"); break;
+//     default: Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
+//   }
+// }
 
 
 // ---------------- E-stop / sleep ----------------
@@ -283,11 +283,11 @@ void shutdownAndSleep() {
   while (!dacAtZero) {
     vTaskDelay(pdMS_TO_TICKS(2));
     waited += 2;
-    if (waited % 500 == 0) {
-      Serial.println("WARNING: DAC zero write not confirmed - still retrying. Use the hardware cutoff.");
-    }
+    // if (waited % 500 == 0) {
+    //   Serial.println("WARNING: DAC zero write not confirmed - still retrying. Use the hardware cutoff.");
+    // }
   }
-  Serial.println("E-STOP: output at zero");
+//  Serial.println("E-STOP: output at zero");
 
   // 2. Let StatusTask park itself so it isn't mid-notify when BLE is shut down.
   for (int i = 0; i < 50 && !statusParked; i++) vTaskDelay(pdMS_TO_TICKS(2));
@@ -335,8 +335,8 @@ void shutdownAndSleep() {
   // } 
   // else { //ESTOP
   // }
-  Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
-  Serial.flush();
+  // Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
+  // Serial.flush();
   esp_deep_sleep_start();
   for (;;) {}  // not reached
 }
@@ -485,7 +485,7 @@ void StatusTask(void* parameter) {
 
     bool connected = deviceConnected;
     if (connected != wasConnected) {
-      Serial.println(connected ? "Device connected" : "Device disconnected, advertising");
+    //  Serial.println(connected ? "Device connected" : "Device disconnected, advertising");
       wasConnected = connected;
     }
 
@@ -532,11 +532,11 @@ void StatusTask(void* parameter) {
 
       // Serial.print(" blink speed: ");
       // Serial.println(blink_speed);
-      Serial.print(" battery voltage: ");
-      Serial.print(battVolts);
-      Serial.print(" battery percentage: ");
-      Serial.print(batt_percentage);
-      Serial.print("\n");
+      // Serial.print(" battery voltage: ");
+      // Serial.print(battVolts);
+      // Serial.print(" battery percentage: ");
+      // Serial.print(batt_percentage);
+      // Serial.print("\n");
 
     }
 
@@ -547,30 +547,30 @@ void StatusTask(void* parameter) {
 
 void setup() {
   // 1. Zero the DAC before ANYTHING else. The MCP4725 doesn't reset with the ESP32.
-  //bool dacOk = dacZeroAtBoot();
-  bool dacOk = true;
+  bool dacOk = dacZeroAtBoot();
   last_dac_out = dacOk ? DAC_ZERO : -1;
 
-  Serial.begin(115200);
+//  Serial.begin(115200);
   esp_reset_reason_t rr = esp_reset_reason();
-  Serial.printf("\nReset reason: %s\n", resetReasonStr(rr));
-  print_wakeup_reason();  // must come after Serial.begin, or it prints nothing
+//  Serial.printf("\nReset reason: %s\n", resetReasonStr(rr));
+  //print_wakeup_reason();  // must come after Serial.begin, or it prints nothing
 
   while (!dacOk) {
-    Serial.println("FATAL: MCP4725 not responding on Wire1 - output NOT confirmed at zero. Retrying...");
+  //  Serial.println("FATAL: MCP4725 not responding on Wire1 - output NOT confirmed at zero. Retrying...");
     delay(500);
     dacOk = dacZeroAtBoot();
     if (dacOk) last_dac_out = DAC_ZERO;
   }
-  Serial.println("DAC confirmed at zero.");
+  //Serial.println("DAC confirmed at zero.");
 
 #if PROGRAM_DAC_EEPROM_ZERO
   if (dac.setVoltage(DAC_ZERO, true)) {
     delay(50);
-    Serial.println("EEPROM written: MCP4725 will power up at DAC_ZERO. Set PROGRAM_DAC_EEPROM_ZERO back to 0.");
-  } else {
-    Serial.println("EEPROM write FAILED");
-  }
+  //  Serial.println("EEPROM written: MCP4725 will power up at DAC_ZERO. Set PROGRAM_DAC_EEPROM_ZERO back to 0.");
+  } 
+  // else {
+  // //  Serial.println("EEPROM write FAILED");
+  // }
 #endif
 
 if (rr == ESP_RST_POWERON) estopLatch = 0;
@@ -591,8 +591,8 @@ if (estopLatch == ESTOP_MAGIC ||
     rtc_gpio_set_level(ESTOP_LED_GPIO, 1);
     rtc_gpio_hold_en(ESTOP_LED_GPIO);
 
-    Serial.println("E-STOP active/latched at boot - output held at zero.");
-    Serial.flush();
+    // Serial.println("E-STOP active/latched at boot - output held at zero.");
+    // Serial.flush();
 
     esp_deep_sleep_start();
 }
@@ -643,7 +643,7 @@ if (estopLatch == ESTOP_MAGIC ||
   pAdvertising->setMinPreferred(0x0);
   BLEDevice::startAdvertising();
   bleStarted = true;
-  Serial.println("Waiting a client connection to notify...");
+//  Serial.println("Waiting a client connection to notify...");
 
   // Tasks (all core 1). buttonTask is highest so a press is seen within ~10 ms.
   xTaskCreatePinnedToCore(buttonTask, "buttonTask", 8192, NULL, 6, NULL, 1);
