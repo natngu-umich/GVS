@@ -11,7 +11,7 @@
 
 //we are a server / peripheral (slave), computer is client / central (master)
 
-#define DEVICE_NAME "ESP32-Brocoli"   // matches GVSController.targetDeviceName
+#define DEVICE_NAME "ESP32-Brocoli"  // matches GVSController.targetDeviceName
 #define SERVICE_UUID "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define SENSOR_CHARACTERISTIC_UUID "19b10001-e8f2-537e-4f6c-d104768a1214"
 #define DAC_CHARACTERISTIC_UUID "19b10002-e8f2-537e-4f6c-d104768a1214"
@@ -22,13 +22,15 @@ BLECharacteristic* pDACCharacteristic = NULL;
 
 QueueHandle_t cmdQueue = NULL;
 
-enum : uint8_t { CMD_STOP = 0, CMD_START = 1, CMD_DATA = 2 };
+enum : uint8_t { CMD_STOP = 0,
+                 CMD_START = 1,
+                 CMD_DATA = 2 };
 
 struct __attribute__((packed)) GVSPacket {
-  uint8_t command;     // 0 = STOP, 1 = START, 2 = DATA
-  uint8_t direction;   // 0 / 1 polarity
-  int32_t frequency;   // currently unused (DC)
-  int32_t amplitude;   // microamps
+  uint8_t command;    // 0 = STOP, 1 = START, 2 = DATA
+  uint8_t direction;  // 0 / 1 polarity
+  int32_t frequency;  // currently unused (DC)
+  int32_t amplitude;  // microamps
 };
 static_assert(sizeof(GVSPacket) == 10, "GVSPacket must be exactly 10 bytes");
 
@@ -37,8 +39,8 @@ static_assert(sizeof(GVSPacket) == 10, "GVSPacket must be exactly 10 bytes");
 // The real scaling is map(-3000..3000 -> 0..4095) in writeHardwareTask (~1.465 uA/count,
 // assuming full-scale DAC = exactly +/-3000 uA). Measure that before a person is connected.
 #define UA_PER_DAC_COUNT_CALIBRATED 1
-const float UA_PER_DAC_COUNT =  0.000805;
-const int32_t DAC_ZERO = 2047;                      // DAC code that gives 0 uA (mid-scale). Trim after measuring.
+const float UA_PER_DAC_COUNT = 0.000805;
+const int32_t DAC_ZERO = 2047;  // DAC code that gives 0 uA (mid-scale). Trim after measuring.
 #if !UA_PER_DAC_COUNT_CALIBRATED
 #error "Set UA_PER_DAC_COUNT to your measured value, then set UA_PER_DAC_COUNT_CALIBRATED to 1."
 #endif
@@ -48,11 +50,11 @@ const int32_t DAC_ZERO = 2047;                      // DAC code that gives 0 uA 
 // Set to 1, upload, wait for "EEPROM written", set back to 0 and upload again.
 #define PROGRAM_DAC_EEPROM_ZERO 0
 
-const int32_t HARD_MAX_UA = 3000;        // independent of whatever Unity sends
-const uint32_t WATCHDOG_MS = 200;        // no packet for this long -> output zero (Unity sends at 30-100 Hz)
+const int32_t HARD_MAX_UA = 3000;  // independent of whatever Unity sends
+const uint32_t WATCHDOG_MS = 200;  // no packet for this long -> output zero (Unity sends at 30-100 Hz)
 
-const int32_t RAMP_VAL = 25; //max change of 25uA in 2.5 ms (aka 100uA in 10ms, matching Unity limits)
-const float POT_MIN = 0.1f;              // pot scale floor (fraction of full strength)
+const int32_t RAMP_VAL = 25;  //max change of 25uA in 2.5 ms (aka 100uA in 10ms, matching Unity limits)
+const float POT_MIN = 0.1f;   // pot scale floor (fraction of full strength)
 
 // Define pins for I2C Bus 2 (Wire1)
 const int SDA_2 = 18;
@@ -61,7 +63,11 @@ const int SCL_2 = 19;
 //ADC/Potentiometer Pin
 const int POT_PIN = 33;
 
-const int LED_PINS[4]  = {14, 13, 15, 16}; //red, orange, green, blue from left to right
+const int ESTOP_LED_PIN = 14;
+const gpio_num_t ESTOP_LED_GPIO = (gpio_num_t)ESTOP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
+const int SLEEP_LED_PIN = 13;
+const gpio_num_t SLEEP_LED_GPIO = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
+const int LED_PIN[4] = { 14, 13, 15, 25 };  //red, orange, green, blue from left to right //34 should be 16!!!
 
 // ---------------- Buttons ----------------
 // E-stop: any GPIO. Sleep: must be an RTC GPIO (0, 2, 4, 12-15, 25-27, 32-39) to wake from deep sleep.
@@ -69,24 +75,24 @@ const int LED_PINS[4]  = {14, 13, 15, 16}; //red, orange, green, blue from left 
 // strapping pin, and if it is LOW at reset the ESP32 boots into download mode instead of your sketch.
 // (GPIO 0 only works as an active-LOW button with a pull-up, like the board's BOOT button.)
 const int ESTOP_PIN = 23;
-const int ESTOP_ACTIVE_LEVEL = LOW;   // HIGH when pressed, as you have it wired now
-#define SLEEP_PIN_NUM 0
+const int ESTOP_ACTIVE_LEVEL = HIGH; //CHANGE TO LOW
+#define SLEEP_PIN_NUM 32; //IRL IS 0
 const int SLEEP_PIN = SLEEP_PIN_NUM;
-const gpio_num_t SLEEP_WAKE_GPIO = (gpio_num_t)SLEEP_PIN_NUM;   // the cast fixes "doesn't like gpio_num"
-const int SLEEP_ACTIVE_LEVEL = LOW;
+const gpio_num_t SLEEP_WAKE_GPIO = (gpio_num_t)SLEEP_PIN_NUM;  // the cast fixes "doesn't like gpio_num"
+const int SLEEP_ACTIVE_LEVEL = HIGH; //CHANGE TO OW
 
 const uint32_t BUTTON_POLL_MS = 2;
-const uint8_t  PRESS_SAMPLES = 5;      // 5 x 2 ms = must read pressed for 10 ms (rejects noise/bounce)
-const uint8_t  RELEASE_SAMPLES = 25;   // 50 ms released before the sleep button counts again
+const uint8_t PRESS_SAMPLES = 5;     // 5 x 2 ms = must read pressed for 10 ms (rejects noise/bounce)
+const uint8_t RELEASE_SAMPLES = 25;  // 50 ms released before the sleep button counts again
 
 // MCP4725 is 12-bit
 const long DAC_MAX = 4095;
 const float DAC_VREF = 3.3;
 
-const int   ADC_MAX     = 4095;
+const int ADC_MAX = 4095;
 const float ADC_REF_VOLT = 3.3;
 
-#define STATUS_TASK_PERIOD_MS 12   // ms
+#define STATUS_TASK_PERIOD_MS 12  // ms
 
 Adafruit_MCP4725 dac;
 Adafruit_INA219 ina219;
@@ -98,10 +104,10 @@ volatile int32_t output_uA = 0;
 volatile uint32_t rxCount = 0, rejectCount = 0, watchdogTrips = 0;
 volatile uint32_t dacWriteFails = 0;
 
-volatile bool outputInhibit = false;   // set by e-stop/sleep: writeHardwareTask forces DAC_ZERO
-volatile bool dacAtZero = false;       // set by writeHardwareTask once the zero write SUCCEEDED
-volatile bool shuttingDown = false;    // stops BLE activity / advertising
-volatile bool statusParked = false;    // StatusTask has stopped touching BLE/Serial
+volatile bool outputInhibit = false;  // set by e-stop/sleep: writeHardwareTask forces DAC_ZERO
+volatile bool dacAtZero = false;      // set by writeHardwareTask once the zero write SUCCEEDED
+volatile bool shuttingDown = false;   // stops BLE activity / advertising
+volatile bool statusParked = false;   // StatusTask has stopped touching BLE/Serial
 bool bleStarted = false;
 
 // E-stop latch. Survives a crash/software reset (so a crash during shutdown can't "undo" the e-stop),
@@ -118,7 +124,7 @@ class ServerCallbacks : public BLEServerCallbacks {
 
   void onDisconnect(BLEServer* s) {
     deviceConnected = false;
-    armed = false;   // a new connection must send START again
+    armed = false;  // a new connection must send START again
     GVSPacket stop = {};
     stop.command = CMD_STOP;
     xQueueOverwrite(cmdQueue, &stop);
@@ -131,12 +137,18 @@ class ServerCallbacks : public BLEServerCallbacks {
 class DacCharCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* c) {
     if (shuttingDown) return;
-    if (c->getLength() != sizeof(GVSPacket)) { rejectCount++; return; }
+    if (c->getLength() != sizeof(GVSPacket)) {
+      rejectCount++;
+      return;
+    }
 
     GVSPacket p;
-    memcpy(&p, c->getData(), sizeof(p));   // ESP32 and Unity are both little-endian
+    memcpy(&p, c->getData(), sizeof(p));  // ESP32 and Unity are both little-endian
 
-    if (p.command > CMD_DATA || p.direction > 1 || p.amplitude < 0) { rejectCount++; return; }
+    if (p.command > CMD_DATA || p.direction > 1 || p.amplitude < 0) {
+      rejectCount++;
+      return;
+    }
 
     rxCount++;
     if (p.command == CMD_START) armed = true;
@@ -145,7 +157,7 @@ class DacCharCallbacks : public BLECharacteristicCallbacks {
   }
 };
 
-static volatile int last_dac_out = -1; // 0 - 4095
+static volatile int last_dac_out = -1;  // 0 - 4095
 static volatile int lastDir = 0;
 static volatile float last_pot = 1;
 
@@ -153,6 +165,11 @@ static volatile int32_t prev_unity_amp = 0;
 static volatile int32_t prev_actual_amp = 0;
 static volatile int32_t unity_amp = 0;
 static volatile uint8_t unity_dir = 0;
+
+static volatile int32_t blink_speed = 0;
+static volatile int32_t led_on_idx = 2; //green one as default
+static volatile int32_t led_off_idx = 3;
+static volatile bool led_state = 0;
 
 
 // ---------------- Boot helpers ----------------
@@ -168,14 +185,20 @@ static void i2cBusRecover(int sda, int scl) {
   pinMode(scl, OUTPUT_OPEN_DRAIN);
   digitalWrite(scl, HIGH);
   for (int i = 0; i < 9 && digitalRead(sda) == LOW; i++) {
-    digitalWrite(scl, LOW);  delayMicroseconds(5);
-    digitalWrite(scl, HIGH); delayMicroseconds(5);
+    digitalWrite(scl, LOW);
+    delayMicroseconds(5);
+    digitalWrite(scl, HIGH);
+    delayMicroseconds(5);
   }
-  digitalWrite(scl, LOW);  delayMicroseconds(5);
+  digitalWrite(scl, LOW);
+  delayMicroseconds(5);
   pinMode(sda, OUTPUT_OPEN_DRAIN);
-  digitalWrite(sda, LOW);  delayMicroseconds(5);
-  digitalWrite(scl, HIGH); delayMicroseconds(5);
-  digitalWrite(sda, HIGH); delayMicroseconds(5);
+  digitalWrite(sda, LOW);
+  delayMicroseconds(5);
+  digitalWrite(scl, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(sda, HIGH);
+  delayMicroseconds(5);
   pinMode(sda, INPUT_PULLUP);
   pinMode(scl, INPUT_PULLUP);
 }
@@ -193,25 +216,25 @@ static bool dacZeroAtBoot() {
 
 static const char* resetReasonStr(esp_reset_reason_t r) {
   switch (r) {
-    case ESP_RST_POWERON:   return "power-on / EN button";
-    case ESP_RST_SW:        return "software restart";
-    case ESP_RST_PANIC:     return "PANIC (crash) - scroll up for Guru Meditation / Backtrace";
-    case ESP_RST_INT_WDT:   return "INTERRUPT WATCHDOG";
-    case ESP_RST_TASK_WDT:  return "TASK WATCHDOG";
-    case ESP_RST_WDT:       return "OTHER WATCHDOG (RTC/MWDT)";
+    case ESP_RST_POWERON: return "power-on / EN button";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "PANIC (crash) - scroll up for Guru Meditation / Backtrace";
+    case ESP_RST_INT_WDT: return "INTERRUPT WATCHDOG";
+    case ESP_RST_TASK_WDT: return "TASK WATCHDOG";
+    case ESP_RST_WDT: return "OTHER WATCHDOG (RTC/MWDT)";
     case ESP_RST_DEEPSLEEP: return "woke from deep sleep";
-    case ESP_RST_BROWNOUT:  return "BROWNOUT (supply dipped)";
-    default:                return "other";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (supply dipped)";
+    default: return "other";
   }
 }
 
 void print_wakeup_reason() {
   esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
   switch (wakeup_reason) {
-    case ESP_SLEEP_WAKEUP_EXT0:  Serial.println("Wakeup caused by sleep button (EXT0)"); break;
-    case ESP_SLEEP_WAKEUP_EXT1:  Serial.println("Wakeup caused by EXT1"); break;
+    case ESP_SLEEP_WAKEUP_EXT0: Serial.println("Wakeup caused by sleep button (EXT0)"); break;
+    case ESP_SLEEP_WAKEUP_EXT1: Serial.println("Wakeup caused by EXT1"); break;
     case ESP_SLEEP_WAKEUP_TIMER: Serial.println("Wakeup caused by timer"); break;
-    default:                     Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
+    default: Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason); break;
   }
 }
 
@@ -247,9 +270,9 @@ void shutdownAndSleep(bool isSleepMode) {
   if (bleStarted) {
     if (deviceConnected && pSensorCharacteristic != nullptr) {
       GVSPacket p = { CMD_STOP, 0, 0, 0 };
-      pSensorCharacteristic->setValue((uint8_t *)&p, sizeof(GVSPacket));
+      pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
-      vTaskDelay(pdMS_TO_TICKS(30));   // give the notification time to go out
+      vTaskDelay(pdMS_TO_TICKS(30));  // give the notification time to go out
     }
     BLEDevice::stopAdvertising();
     if (deviceConnected && pServer != nullptr) {
@@ -259,6 +282,25 @@ void shutdownAndSleep(bool isSleepMode) {
     BLEDevice::deinit(false);
   }
 
+  //3.5 LEDs
+  int button_led_pin = ESTOP_LED_PIN;
+  gpio_num_t button_led_gpio = (gpio_num_t)ESTOP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
+
+  if (isSleepMode) {
+    button_led_pin = SLEEP_LED_PIN;
+    button_led_gpio = (gpio_num_t)SLEEP_LED_PIN;  // the cast fixes "doesn't like gpio_num"
+  }
+
+  digitalWrite(LED_PIN[2], LOW);
+  rtc_gpio_init(button_led_gpio);
+  rtc_gpio_set_direction(button_led_gpio, RTC_GPIO_MODE_OUTPUT_ONLY);
+  rtc_gpio_set_level(button_led_gpio, 1);
+
+  rtc_gpio_hold_en(button_led_gpio);
+  //gpio_deep_sleep_hold_en();
+
+
+
   // 4. Wake source (sleep mode only).
   if (isSleepMode) {
     // Wait until the button has been released for 50 ms, or we'd wake straight back up.
@@ -267,24 +309,26 @@ void shutdownAndSleep(bool isSleepMode) {
       released = (digitalRead(SLEEP_PIN) != SLEEP_ACTIVE_LEVEL) ? released + 1 : 0;
       vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
     }
+
     rtc_gpio_pullup_dis(SLEEP_WAKE_GPIO);
     rtc_gpio_pulldown_en(SLEEP_WAKE_GPIO);
     esp_sleep_enable_ext0_wakeup(SLEEP_WAKE_GPIO, SLEEP_ACTIVE_LEVEL);
     Serial.println("Entering sleep - press the sleep button to wake (device restarts, Unity must reconnect).");
-  } else {
+  } 
+  else { //ESTOP
     Serial.println("E-STOP latched - power cycle (or press EN) to restart.");
   }
 
   Serial.flush();
   esp_deep_sleep_start();
-  for (;;) {}   // not reached
+  for (;;) {}  // not reached
 }
 
 // Polls both buttons. No ISRs: nothing here can fire before setup is done, it's debounced,
 // and all the heavy work happens in a normal task where I2C and BLE calls are allowed.
-void buttonTask(void *parameter) {
+void buttonTask(void* parameter) {
   uint8_t estopCount = 0, sleepCount = 0, sleepReleasedCount = 0;
-  bool sleepArmed = false;   // sleep button must be seen released first (it's still held right after waking)
+  bool sleepArmed = false;  // sleep button must be seen released first (it's still held right after waking)
 
   for (;;) {
     // E-stop is level-triggered: if it's held, we stop, every time.
@@ -311,21 +355,23 @@ void buttonTask(void *parameter) {
 
 // ---------------- Output ----------------
 
-void writeHardwareTask(void *parameter) {
+void writeHardwareTask(void* parameter) {
   for (;;) {
     if (outputInhibit) {
       // E-stop / sleep: straight to zero (no ramp) and stay there.
       prev_actual_amp = 0;
       if (!dacAtZero) {
-        if (dac.setVoltage(DAC_ZERO, false)) { last_dac_out = DAC_ZERO; dacAtZero = true; }
-        else dacWriteFails++;
+        if (dac.setVoltage(DAC_ZERO, false)) {
+          last_dac_out = DAC_ZERO;
+          dacAtZero = true;
+        } else dacWriteFails++;
       }
       vTaskDelay(pdMS_TO_TICKS(2));
       continue;
     }
 
-    int dir = unity_dir > 0 ? 1 : -1;
-    int32_t scaled_sign_val = (unity_amp + 0.5f) * dir; // -3000 to 3000
+    int dir = unity_dir > 0 ? 1 : -1; // unity dir 0 is left, 1 is right?
+    int32_t scaled_sign_val = (unity_amp + 0.5f) * dir;  // -3000 to 3000
 
     if (abs(scaled_sign_val - prev_actual_amp) > RAMP_VAL) {
       if (scaled_sign_val < prev_actual_amp) {
@@ -345,31 +391,46 @@ void writeHardwareTask(void *parameter) {
       last_dac_out = dac_out;
       lastDir = dir;
     } else {
-      dacWriteFails++;   // retry next pass
+      dacWriteFails++;  // retry next pass
     }
 
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 
+void writeLEDTask(void* parameter) {
+  for(;;){
+    led_on_idx = unity_dir > 0 ? 1 : 3; 
+    led_off_idx = unity_dir > 0 ? 3 : 1; 
+    blink_speed = unity_amp > 1500 ? 100 : 200; //blink faster if turning more (1/5 of a second vs 1/10 of a second)
+
+    TickType_t toggle_ticks = pdMS_TO_TICKS(blink_speed);
+    digitalWrite(LED_PIN[led_off_idx], LOW);
+    digitalWrite(LED_PIN[led_on_idx], unity_amp <= 50 ? LOW : (led_state ? HIGH : LOW));
+    led_state = !led_state;
+
+    vTaskDelay(toggle_ticks); //delay of once every 1/5 vs 1/20 of a second
+  }
+}
+
 // Takes packets from the BLE callback and turns them into a target current
-void UnityReadTask (void *parameter) {
+void UnityReadTask(void* parameter) {
   GVSPacket p = {};
   int32_t target = 0;
 
-  for(;;) {
+  for (;;) {
     if (xQueueReceive(cmdQueue, &p, pdMS_TO_TICKS(WATCHDOG_MS)) == pdTRUE) {
       switch (p.command) {
-        case CMD_STOP:  target = 0; break;
+        case CMD_STOP: target = 0; break;
         case CMD_START: target = 0; break;
-        case CMD_DATA: {
-          int32_t amp = armed ? p.amplitude : 0;
-          target = amp < HARD_MAX_UA ? amp : HARD_MAX_UA;
-          break;
-        }
+        case CMD_DATA:
+          {
+            int32_t amp = armed ? p.amplitude : 0;
+            target = amp < HARD_MAX_UA ? amp : HARD_MAX_UA;
+            break;
+          }
       }
-    }
-    else {
+    } else {
       // Watchdog: heartbeat lost. Zero now; stay armed so output resumes (ramped) when packets return.
       if (output_uA != 0 || target != 0) {
         watchdogTrips++;
@@ -377,30 +438,30 @@ void UnityReadTask (void *parameter) {
       }
     }
     prev_unity_amp = unity_amp;
-    unity_amp = target * last_pot; //scaled!
+    unity_amp = target * last_pot;  //scaled!
     unity_dir = p.direction;
 
-    vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(pdMS_TO_TICKS(3));
   }
 }
 
-void PotTask (void *parameter) {
+void PotTask(void* parameter) {
   for (;;) {
     int pot_raw = analogRead(POT_PIN);
     float pot_percent = pot_raw / (float)ADC_MAX;
     if (pot_percent < POT_MIN) pot_percent = POT_MIN;
     last_pot = pot_percent;
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(4));
   }
 }
 
 
-void StatusTask(void *parameter) {
+void StatusTask(void* parameter) {
   bool wasConnected = false;
   TickType_t lastWake = xTaskGetTickCount();
 
-  for(;;){
-    if (shuttingDown) {          // stop touching BLE/Serial so shutdown can take them over
+  for (;;) {
+    if (shuttingDown) {  // stop touching BLE/Serial so shutdown can take them over
       statusParked = true;
       vTaskSuspend(NULL);
     }
@@ -414,23 +475,39 @@ void StatusTask(void *parameter) {
     float curr = (float)readCurrent_uA();
     output_uA = curr;
 
-    if (connected){
+    if (connected) {
       float scaled_pot = last_pot * 100;
       GVSPacket p = {
         CMD_DATA,
         (uint8_t)(lastDir > 0 ? 1 : 0),
-        (int32_t) scaled_pot,     // frequency field reused for pot %
-        (int32_t) curr            // measured microamps
+        (int32_t)scaled_pot,  // frequency field reused for pot %
+        (int32_t)curr         // measured microamps
       };
-      pSensorCharacteristic->setValue((uint8_t *)&p, sizeof(GVSPacket));
+      pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
 
-      Serial.print("unity val: ");     Serial.print(unity_amp);
-      Serial.print(" signed val: ");   Serial.print(prev_actual_amp);
-      Serial.print(" dac_out: ");      Serial.print(last_dac_out);
-      Serial.print(" scaled pot: ");   Serial.print(scaled_pot);
-      Serial.print(" dir: ");          Serial.print(unity_dir);
-      Serial.print(" dacFails: ");     Serial.println(dacWriteFails);
+      Serial.print("unity val: ");
+      Serial.print(unity_amp);
+      Serial.print(" signed val: ");
+      Serial.print(prev_actual_amp);
+      Serial.print(" dac_out: ");
+      Serial.print(last_dac_out);
+      Serial.print(" scaled pot: ");
+      Serial.print(scaled_pot);
+      Serial.print(" dir: ");
+      Serial.print(unity_dir);
+      // Serial.print(" dacFails: ");
+      // Serial.println(dacWriteFails);
+      Serial.print(" ON led: ");
+      Serial.print(led_on_idx);
+      Serial.print(" OFF led: ");
+      Serial.print(led_off_idx);
+      Serial.print( " led state: ");
+      Serial.print(led_state);
+
+      Serial.print(" blink speed: ");
+      Serial.println(blink_speed);
+
     }
 
     vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(STATUS_TASK_PERIOD_MS));
@@ -446,7 +523,7 @@ void setup() {
   Serial.begin(115200);
   esp_reset_reason_t rr = esp_reset_reason();
   Serial.printf("\nReset reason: %s\n", resetReasonStr(rr));
-  print_wakeup_reason();   // must come after Serial.begin, or it prints nothing
+  print_wakeup_reason();  // must come after Serial.begin, or it prints nothing
 
   while (!dacOk) {
     Serial.println("FATAL: MCP4725 not responding on Wire1 - output NOT confirmed at zero. Retrying...");
@@ -465,20 +542,36 @@ void setup() {
   }
 #endif
 
-  // 2. Buttons. Pull-downs so a floating pin can't read as "pressed" (add external 10k pull-downs too).
-  rtc_gpio_deinit(SLEEP_WAKE_GPIO);    // hand the pin back from the RTC domain after a deep-sleep wake
-  pinMode(ESTOP_PIN, INPUT_PULLUP);
-  pinMode(SLEEP_PIN, INPUT_PULLUP);
+if (rr == ESP_RST_POWERON) estopLatch = 0;
 
-  // 3. E-stop latch: if we e-stopped and then crashed/reset without a power cycle, stay stopped.
-  if (rr == ESP_RST_POWERON) estopLatch = 0;
-  delay(5);
-  if (estopLatch == ESTOP_MAGIC || digitalRead(ESTOP_PIN) == ESTOP_ACTIVE_LEVEL) {
+delay(5);
+
+if (estopLatch == ESTOP_MAGIC ||
+    digitalRead(ESTOP_PIN) == ESTOP_ACTIVE_LEVEL) {
+
     estopLatch = ESTOP_MAGIC;
-    Serial.println("E-STOP active/latched at boot - output held at zero. Release e-stop and power cycle.");
+
+    // Re-enable E-stop indicator
+    rtc_gpio_init(ESTOP_LED_GPIO);
+    rtc_gpio_set_direction(
+        ESTOP_LED_GPIO,
+        RTC_GPIO_MODE_OUTPUT_ONLY
+    );
+    rtc_gpio_set_level(ESTOP_LED_GPIO, 1);
+    rtc_gpio_hold_en(ESTOP_LED_GPIO);
+
+    Serial.println("E-STOP active/latched at boot - output held at zero.");
     Serial.flush();
-    esp_deep_sleep_start();   // no wake source; BLE never started
-  }
+
+    esp_deep_sleep_start();
+}
+
+  //pinMode(LED_PIN[1], OUTPUT);
+  pinMode(LED_PIN[2], OUTPUT);
+  pinMode(LED_PIN[3], OUTPUT);
+  //digitalWrite(LED_PIN[1], LOW);
+  digitalWrite(LED_PIN[2], HIGH); //always on green LED 
+  digitalWrite(LED_PIN[3], LOW);
 
   //INA219 Current Sensor Setup
   ina219Init();
@@ -517,13 +610,15 @@ void setup() {
   Serial.println("Waiting a client connection to notify...");
 
   // Tasks (all core 1). buttonTask is highest so a press is seen within ~10 ms.
-  xTaskCreatePinnedToCore(buttonTask,        "buttonTask",        8192,  NULL, 5, NULL, 1);
-  xTaskCreatePinnedToCore(writeHardwareTask, "writeHardwareTask", 10000, NULL, 4, NULL, 1);
-  xTaskCreatePinnedToCore(UnityReadTask,     "UnityReadTask",     10000, NULL, 3, NULL, 1);
-  xTaskCreatePinnedToCore(PotTask,           "PotTask",           10000, NULL, 2, NULL, 1);
-  xTaskCreatePinnedToCore(StatusTask,        "StatusTask",        10000, NULL, 1, NULL, 1);
+  xTaskCreatePinnedToCore(buttonTask, "buttonTask", 8192, NULL, 6, NULL, 1);
+  xTaskCreatePinnedToCore(writeHardwareTask, "writeHardwareTask", 10000, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(UnityReadTask, "UnityReadTask", 10000, NULL, 4, NULL, 1);
+  xTaskCreatePinnedToCore(PotTask, "PotTask", 10000, NULL, 3, NULL, 1);
+  xTaskCreatePinnedToCore(StatusTask, "StatusTask", 10000, NULL, 2, NULL, 1);
+  xTaskCreatePinnedToCore(writeLEDTask, "writeLEDTask", 8192, NULL, 1, NULL, 1);
+
 }
 
 void loop() {
-  vTaskDelete(NULL);   // everything runs in tasks; don't leave an empty loop spinning
+  vTaskDelete(NULL);  // everything runs in tasks; don't leave an empty loop spinning
 }
