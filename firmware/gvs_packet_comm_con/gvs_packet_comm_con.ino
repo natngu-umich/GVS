@@ -16,6 +16,13 @@
 #define SENSOR_CHARACTERISTIC_UUID "19b10001-e8f2-537e-4f6c-d104768a1214"
 #define DAC_CHARACTERISTIC_UUID "19b10002-e8f2-537e-4f6c-d104768a1214"
 
+// We needed a way to test the firmware without a Bluetooth connection, 
+// so I added a bench test mode that ignores BLE and just runs the tasks.
+#define BENCH_TEST 0   // set to 0 before real use
+#if BENCH_TEST
+#warning "BENCH_TEST is ON: output runs without Bluetooth"
+#endif
+
 BLEServer* pServer = NULL;
 BLECharacteristic* pSensorCharacteristic = NULL;
 BLECharacteristic* pDACCharacteristic = NULL;
@@ -173,6 +180,7 @@ class DacCharCallbacks : public BLECharacteristicCallbacks {
 static volatile int last_dac_out = -1;  // 0 - 4095
 static volatile int lastDir = 0;
 static volatile float last_pot = 1;
+static volatile int pot_raw;
 
 static volatile int32_t prev_unity_amp = 0;
 static volatile int32_t prev_actual_amp = 0;
@@ -466,25 +474,14 @@ void UnityReadTask(void* parameter) {
   }
 }
 
-static volatile int pot_raw;
-
-
-void PotTask(void* parameter) {
-  for (;;) {
-    pot_raw = analogRead(POT_PIN);
-    float pot_percent = pot_raw / (float)ADC_MAX;
-    if (pot_percent < POT_MIN) pot_percent = POT_MIN;
-    last_pot = pot_percent;
-    vTaskDelay(pdMS_TO_TICKS(4));
-  }
-}
-
-
 void StatusTask(void* parameter) {
   bool wasConnected = false;
   TickType_t lastWake = xTaskGetTickCount();
 
   for (;;) {
+    // Time this task
+    int startTime = millis();
+
     if (shuttingDown) {  // stop touching BLE/Serial so shutdown can take them over
       statusParked = true;
       vTaskSuspend(NULL);
@@ -496,42 +493,38 @@ void StatusTask(void* parameter) {
       wasConnected = connected;
     }
 
-        // Battery voltage (through divider)
-    // int   battRaw    = 0;
-    // float battPinV   = readBatteryPinMilliVolts(&battRaw) / 1000.0;  // volts at the ADC pin
-    // float battVolts  = battPinV * BATT_DIV_RATIO;                    // actual battery voltage
-    // float batt_percentage = (battVolts - 3.8) * (100) / (0.4);
-    float batt_percentage = 0;
+    // Read Potentiometer
+    pot_raw = analogRead(POT_PIN);
+    float pot_percent = pot_raw / (float)ADC_MAX;
+    if (pot_percent < POT_MIN) pot_percent = POT_MIN;
+    last_pot = pot_percent;
 
+    // Battery voltage (through divider)
+    int   battRaw    = 0;
+    float battPinV   = readBatteryPinMilliVolts(&battRaw) / 1000.0;  // volts at the ADC pin
+    float battVolts  = battPinV * BATT_DIV_RATIO;                    // actual battery voltage
+    float batt_percentage = (battVolts - 3.8) * (100) / (0.4);
+    
     float curr = (float)readCurrent_uA();
     output_uA = curr;
+    float scaled_pot = last_pot * 100;
 
     if (connected) {
-      float scaled_pot = last_pot * 100;
       GVSPacket p = {
         CMD_DATA,
         (uint8_t)(lastDir > 0 ? 1 : 0),
-        (int32_t)scaled_pot,  // frequency field reused for pot %
-        (int32_t)curr,         // measured microamps
-        (uint8_t)batt_percentage 
+        (int32_t)scaled_pot,
+        (int32_t)curr,
+        (uint8_t)batt_percentage
       };
       pSensorCharacteristic->setValue((uint8_t*)&p, sizeof(GVSPacket));
       pSensorCharacteristic->notify();
+    }
 
-      Serial.print("unity val: ");
-      Serial.print(unity_amp);
-      Serial.print(" signed val: ");
-      Serial.print(prev_actual_amp);
-      Serial.print(" dac_out: ");
-      Serial.print(last_dac_out);
-
-      Serial.print(" pot raw: ");
-      Serial.print(pot_raw);
-      Serial.print( " last pot: ");
-      Serial.print(last_pot);
-      Serial.print(" scaled pot: ");
-      Serial.print(scaled_pot);
-
+    if (connected || BENCH_TEST) {
+      Serial.printf("unity: %d  signed: %d  dac: %d  pot raw: %d  pot %%: %.1f, batteryV: %.3f, batt %%: %.1f\n",
+                    (int)unity_amp, (int)prev_actual_amp, (int)last_dac_out,
+                    (int)pot_raw, scaled_pot, battVolts, batt_percentage);
       // Serial.print(" dir: ");
       // Serial.print(unity_dir);
       // Serial.print(" dacFails: ");
@@ -545,18 +538,32 @@ void StatusTask(void* parameter) {
 
       // Serial.print(" blink speed: ");
       // Serial.println(blink_speed);
-      // Serial.print(" battery voltage: ");
-      // Serial.print(battVolts);
-      // Serial.print(" battery percentage: ");
-      // Serial.print(batt_percentage);
-      Serial.print("\n");
-
     }
+
+    int elapsed = millis() - startTime;
+    // Serial.printf("StatusTask loop time: %d ms\n", elapsed);
 
     vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(STATUS_TASK_PERIOD_MS));
   }
 }
 
+#if BENCH_TEST
+void fakeUnityTask(void* parameter) {
+  GVSPacket p = {};
+  p.command = CMD_DATA;
+  p.amplitude = 1000;  // microamps
+  uint32_t n = 0;
+  for (;;) {
+    if (!deviceConnected) {
+      armed = true;
+      p.direction = (n / 100) % 2;  // flips every 2 s
+      xQueueOverwrite(cmdQueue, &p);
+      n++;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));  // 50 Hz, like Unity
+  }
+}
+#endif
 
 void setup() {
   // 1. Zero the DAC before ANYTHING else. The MCP4725 doesn't reset with the ESP32.
@@ -666,10 +673,12 @@ if (estopLatch == ESTOP_MAGIC ||
   xTaskCreatePinnedToCore(buttonTask, "buttonTask", 8192, NULL, 6, NULL, 1);
   xTaskCreatePinnedToCore(writeHardwareTask, "writeHardwareTask", 10000, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(UnityReadTask, "UnityReadTask", 10000, NULL, 4, NULL, 1);
-  xTaskCreatePinnedToCore(PotTask, "PotTask", 10000, NULL, 3, NULL, 1);
   xTaskCreatePinnedToCore(StatusTask, "StatusTask", 10000, NULL, 2, NULL, 1);
   xTaskCreatePinnedToCore(writeLEDTask, "writeLEDTask", 8192, NULL, 1, NULL, 1);
 
+  #if BENCH_TEST
+    xTaskCreatePinnedToCore(fakeUnityTask, "fakeUnity", 4096, NULL, 4, NULL, 1);
+  #endif
 }
 
 void loop() {
