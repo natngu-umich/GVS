@@ -120,7 +120,7 @@ public class GVSController : MonoBehaviour
     public float measuredSendRateHz;
     public int rejectedSpikes;
     public int notificationsReceived;
-    [Tooltip("Notifications that were not 10 bytes (ignored). Non-zero usually means the firmware struct is not packed.")]
+    [Tooltip("Notifications that were not 11 bytes (ignored). 10 bytes = firmware without the battery byte; 16 bytes = firmware struct not packed.")]
     public int badSizePackets;
     public int lastReceivedLength;
     [Tooltip("Last world-space acceleration of Motion Source (m/s^2), before projecting onto the head's right axis.")]
@@ -157,17 +157,19 @@ public class GVSController : MonoBehaviour
     [Serializable]
     public struct GVSPacket
     {
-        public const int Size = 10;
+        public const int Size = 11;
 
         public byte command;
         public byte direction;
         public int frequency;
         public int amplitude;
+        [Tooltip("ESP32 -> Unity: battery charge in percent. Unity -> ESP32: always 0 (unused).")]
+        public byte battery;
 
         public bool SameAs(GVSPacket o)
         {
             return command == o.command && direction == o.direction &&
-                   frequency == o.frequency && amplitude == o.amplitude;
+                   frequency == o.frequency && amplitude == o.amplitude && battery == o.battery;
         }
 
         // Little-endian, matches a #pragma pack(1) struct on the ESP32 (also little-endian).
@@ -183,9 +185,10 @@ public class GVSController : MonoBehaviour
             buf[7] = (byte)((amplitude >> 8) & 0xFF);
             buf[8] = (byte)((amplitude >> 16) & 0xFF);
             buf[9] = (byte)((amplitude >> 24) & 0xFF);
+            buf[10] = battery;
         }
 
-        // Reverse of WriteToBuffer: reads the first 10 bytes of buf.
+        // Reverse of WriteToBuffer: reads the first 11 bytes of buf.
         public static GVSPacket FromBuffer(byte[] buf)
         {
             return new GVSPacket
@@ -193,13 +196,14 @@ public class GVSController : MonoBehaviour
                 command = buf[0],
                 direction = buf[1],
                 frequency = buf[2] | (buf[3] << 8) | (buf[4] << 16) | (buf[5] << 24),
-                amplitude = buf[6] | (buf[7] << 8) | (buf[8] << 16) | (buf[9] << 24)
+                amplitude = buf[6] | (buf[7] << 8) | (buf[8] << 16) | (buf[9] << 24),
+                battery = buf[10]
             };
         }
 
         public override string ToString()
         {
-            return "cmd=" + command + " dir=" + direction + " freq=" + frequency + " amp=" + amplitude + " uA";
+            return "cmd=" + command + " dir=" + direction + " freq=" + frequency + " amp=" + amplitude + " uA battery=" + battery + "%";
         }
     }
 
@@ -1055,9 +1059,9 @@ public class GVSController : MonoBehaviour
             {
                 badSizePackets++;
                 if (logReceivedPackets || !warnedBadSize)
-                    Debug.LogWarning("[GVS] Received " + data.Length + " bytes, not a 10-byte GVS packet: [" +
+                    Debug.LogWarning("[GVS] Received " + data.Length + " bytes, not a " + GVSPacket.Size + "-byte GVS packet: [" +
                                      BitConverter.ToString(data, 0, Mathf.Min(data.Length, 32)) + "]" +
-                                     (warnedBadSize ? "" : ". All such packets are ignored. A 12-byte packet usually means the firmware struct is not packed."));
+                                     (warnedBadSize ? "" : ". All such packets are ignored. 10 bytes = the firmware has no battery byte yet; 16 bytes = the firmware struct is not packed."));
                 warnedBadSize = true;
                 continue;
             }
