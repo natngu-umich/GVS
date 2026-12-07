@@ -106,7 +106,7 @@ public class GVSDebugOverlay : MonoBehaviour
         string colour = live ? "#66ff66" : (gvs.bleStatus.StartsWith("STOPPED") ? "#ff6666" : "#ffcc44");
         int sent = gvs.currentOutputDirection == 1 ? gvs.currentOutputAmplitude : -gvs.currentOutputAmplitude;
         GVSController.GVSPacket p = gvs.lastReceivedPacket;
-        string battery = gvs.hasReceivedPacket && p.command == GVSController.CMD_DATA ? p.battery + " %" : "--";
+        string battery = gvs.hasReceivedPacket && p.command == GVSController.CMD_DATA ? RoundTo5(p.battery) + " %" : "--";
 
         // ---- Tag (one line) ----
         tagContent.text = "GVS <color=" + colour + ">" + (live ? "LINK" : "NO LINK") + "</color>  " +
@@ -138,7 +138,7 @@ public class GVSDebugOverlay : MonoBehaviour
             sb.Append("  direction ").Append(p.direction).Append("   measured ").Append(Signed(p.amplitude)).Append(" µA")
               .Append("   intensity dial ").Append(p.frequency).Append(" %")
               .Append("   (expect ~").Append(Mathf.RoundToInt(gvs.currentOutputAmplitude * p.frequency / 100f)).Append(" µA)")
-              .Append("   battery ").Append(p.battery).Append(" %\n");
+              .Append("   battery ").Append(RoundTo5(p.battery)).Append(" %\n");
 
         sb.Append("\n<b>SENT  (Unity -> ESP32)</b>\n");
         sb.Append("  target before ramp: ").Append(Signed(gvs.targetAmplitudeSigned)).Append(" µA")
@@ -184,6 +184,8 @@ public class GVSDebugOverlay : MonoBehaviour
     }
 
     private static string Signed(int v) { return v > 0 ? "+" + v : v.ToString(); }
+    // Battery shown to the nearest 5 % (52 -> 50, 53 -> 55); the Inspector and Console keep the exact value.
+    private static int RoundTo5(int percent) { return Mathf.RoundToInt(percent / 5f) * 5; }
     private static string V(Vector3 v) { return "(" + v.x.ToString("F2") + ", " + v.y.ToString("F2") + ", " + v.z.ToString("F2") + ")"; }
 
     // ---------------- Graph ----------------
