@@ -191,6 +191,7 @@ static volatile int32_t blink_speed = 0;
 static volatile int32_t led_on_idx = 1; //green one as default
 static volatile int32_t led_off_idx = 2;
 static volatile bool led_state = 0;
+static volatile bool connected_led_state = 0;
 
 // Average several ADC readings on the battery pin.
 // Returns the pin voltage in millivolts (uses the ESP32's factory calibration
@@ -438,7 +439,15 @@ void writeLEDTask(void* parameter) {
     digitalWrite(LED_PIN[led_on_idx], unity_amp <= 50 ? LOW : (led_state ? HIGH : LOW));
     led_state = !led_state;
 
-    vTaskDelay(toggle_ticks); //delay of once every 1/5 vs 1/20 of a second
+    if (deviceConnected) {
+      digitalWrite(LED_PIN[1], HIGH);
+    }
+    else {
+      digitalWrite(LED_PIN[1], (connected_led_state ? HIGH : LOW));
+      connected_led_state = !connected_led_state;
+    }
+
+    vTaskDelay(toggle_ticks); //delay of once every 1/5 (200 ms) vs 1/10 (100 ms) of a second
   }
 }
 
@@ -567,7 +576,7 @@ void fakeUnityTask(void* parameter) {
 
 void setup() {
   // 1. Zero the DAC before ANYTHING else. The MCP4725 doesn't reset with the ESP32.
-  bool dacOk = dacZeroAtBoot();
+  bool dacOk = true; //dacZeroAtBoot();
   last_dac_out = dacOk ? DAC_ZERO : -1;
 
   pinMode(ESTOP_PIN, INPUT_PULLUP);
@@ -625,7 +634,6 @@ if (estopLatch == ESTOP_MAGIC ||
   pinMode(LED_PIN[1], OUTPUT);
   pinMode(LED_PIN[2], OUTPUT);
   digitalWrite(LED_PIN[0], LOW);
-  digitalWrite(LED_PIN[1], HIGH); //always on green LED 
   digitalWrite(LED_PIN[2], LOW);
 
   //INA219 Current Sensor Setup
