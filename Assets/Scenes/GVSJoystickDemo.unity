@@ -260,7 +260,7 @@ MonoBehaviour:
     m_FontStyle: 1
     m_BestFit: 0
     m_MinSize: 10
-    m_MaxSize: 40
+    m_MaxSize: 46
     m_Alignment: 4
     m_AlignByGeometry: 0
     m_RichText: 1
@@ -1547,10 +1547,10 @@ MonoBehaviour:
   mode: 0
   toggleKey: 282
   toggleWithLeftStickClick: 1
-  textScale: 1
+  textScale: 1.501
   showGraph: 0
   graphKey: 283
-  graphSeconds: 10
+  graphSeconds: 40
   invertMeasured: 0
 --- !u!114 &1600758362
 MonoBehaviour:
@@ -1646,6 +1646,7 @@ MonoBehaviour:
     direction: 0
     frequency: 0
     amplitude: 0
+    battery: 0
   hasReceivedPacket: 0
   logReceivedPackets: 1
 --- !u!4 &1600758364

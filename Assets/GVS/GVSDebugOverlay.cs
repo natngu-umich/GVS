@@ -105,11 +105,13 @@ public class GVSDebugOverlay : MonoBehaviour
         bool live = gvs.isBleReady;
         string colour = live ? "#66ff66" : (gvs.bleStatus.StartsWith("STOPPED") ? "#ff6666" : "#ffcc44");
         int sent = gvs.currentOutputDirection == 1 ? gvs.currentOutputAmplitude : -gvs.currentOutputAmplitude;
+        GVSController.GVSPacket p = gvs.lastReceivedPacket;
+        string battery = gvs.hasReceivedPacket && p.command == GVSController.CMD_DATA ? p.battery + " %" : "--";
 
         // ---- Tag (one line) ----
         tagContent.text = "GVS <color=" + colour + ">" + (live ? "LINK" : "NO LINK") + "</color>  " +
                           gvs.measuredSendRateHz.ToString("F0") + " Hz  |  " + Signed(sent) + " µA  |  " +
-                          fps.ToString("F0") + " fps   <color=#888888>[" + toggleKey + "]</color>";
+                          fps.ToString("F0") + " fps  |  battery " + battery + "   <color=#888888>[" + toggleKey + "]</color>";
 
         // ---- Expanded ----
         sb.Length = 0;
@@ -125,10 +127,9 @@ public class GVSDebugOverlay : MonoBehaviour
           .Append("   notifications: ").Append(gvs.notificationsReceived).Append('\n');
         if (gvs.badSizePackets > 0)
             sb.Append("  <color=#ff6666>ignored ").Append(gvs.badSizePackets).Append(" packets of ").Append(gvs.lastReceivedLength)
-              .Append(" bytes (expected 10): firmware struct not packed?</color>\n");
+              .Append(" bytes (expected ").Append(GVSController.GVSPacket.Size).Append("): 10 = firmware has no battery byte, 16 = struct not packed</color>\n");
 
         sb.Append("\n<b>RECEIVED  (ESP32 -> Unity)</b>\n");
-        GVSController.GVSPacket p = gvs.lastReceivedPacket;
         if (!gvs.hasReceivedPacket)
             sb.Append("  nothing yet\n");
         else if (p.command == GVSController.CMD_STOP)
@@ -136,7 +137,8 @@ public class GVSDebugOverlay : MonoBehaviour
         else
             sb.Append("  direction ").Append(p.direction).Append("   measured ").Append(Signed(p.amplitude)).Append(" µA")
               .Append("   intensity dial ").Append(p.frequency).Append(" %")
-              .Append("   (expect ~").Append(Mathf.RoundToInt(gvs.currentOutputAmplitude * p.frequency / 100f)).Append(" µA)\n");
+              .Append("   (expect ~").Append(Mathf.RoundToInt(gvs.currentOutputAmplitude * p.frequency / 100f)).Append(" µA)")
+              .Append("   battery ").Append(p.battery).Append(" %\n");
 
         sb.Append("\n<b>SENT  (Unity -> ESP32)</b>\n");
         sb.Append("  target before ramp: ").Append(Signed(gvs.targetAmplitudeSigned)).Append(" µA")
@@ -221,7 +223,7 @@ public class GVSDebugOverlay : MonoBehaviour
         if (graphTex == null)
         {
             graphTex = new Texture2D(GraphW, GraphH, TextureFormat.RGBA32, false)
-                { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             pixels = new Color32[GraphW * GraphH];
         }
 
