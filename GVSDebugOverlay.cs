@@ -42,7 +42,13 @@ public class GVSDebugOverlay : MonoBehaviour
     private bool clickWasDown;
 
     // Graph: one sample per pixel column, in a ring buffer. NaN = no data (gap in the line).
-    private const int GraphW = 400, GraphH = 160;
+    private const int GraphW = 400, GraphH = 280;
+    // Fixed vertical scale: -3.5 mA .. +3.5 mA, so going over the 3 mA limit is visible.
+    private const float GraphRangeUa = 3500f, GridStepUa = 500f, LimitUa = 3000f;
+    private static readonly Color GridLabelColour = new Color(0.85f, 0.85f, 0.85f);
+    private static readonly Color LimitColour = new Color(1f, 0.35f, 0.35f);
+    private static readonly string[] gridLabels = BuildGridLabels();
+    private GUIStyle labelStyle;
     private readonly float[] gSent = new float[GraphW];
     private readonly float[] gExpected = new float[GraphW];
     private readonly float[] gMeasured = new float[GraphW];
@@ -229,16 +235,20 @@ public class GVSDebugOverlay : MonoBehaviour
             pixels = new Color32[GraphW * GraphH];
         }
 
-        float range = Mathf.Max(100f, gvs.maxAmplitudeMicroAmps);
+        float range = GraphRangeUa;
         Color32 bg = new Color32(0, 0, 0, 160);
         for (int i = 0; i < pixels.Length; i++) pixels[i] = bg;
 
-        // Grid: brighter line at 0, every 1000 uA, faint every 500 uA.
-        for (int ua = -3000; ua <= 3000; ua += 500)
+        // Grid every 0.5 mA: brightest at 0, brighter every 1 mA, red at the +-3 mA limit.
+        for (int i = 0; i < gridLabels.Length; i++)
         {
-            if (Mathf.Abs(ua) > range) continue;
-            byte a = (byte)(ua == 0 ? 150 : (ua % 1000 == 0 ? 60 : 25));
-            HLine(Y(ua, range), new Color32(255, 255, 255, a));
+            float ua = -GraphRangeUa + i * GridStepUa;
+            Color32 c;
+            if (Mathf.Abs(Mathf.Abs(ua) - LimitUa) < 1f) c = new Color32(255, 70, 70, 200);
+            else if (Mathf.Abs(ua) < 1f) c = new Color32(255, 255, 255, 150);
+            else if (Mathf.Abs(ua % 1000f) < 1f) c = new Color32(255, 255, 255, 60);
+            else c = new Color32(255, 255, 255, 30);
+            HLine(Y(ua, range), c);
         }
 
         DrawSeries(gExpected, new Color32(255, 220, 80, 255), range);
@@ -249,8 +259,18 @@ public class GVSDebugOverlay : MonoBehaviour
         graphTex.Apply(false);
 
         legend.text = "<color=#ff8c28>sent</color>   <color=#ffdc50>sent × dial (expected)</color>   <color=#50d2ff>measured</color>" +
-                      "      ±" + range.ToString("F0") + " µA, grid 1000 µA, last " + graphSeconds.ToString("F0") +
+                      "      ±3.5 mA, lines every 0.5 mA, <color=#ff5a5a>red = ±3.0 mA limit</color>, last " + graphSeconds.ToString("F0") +
                       " s   <color=#888888>[" + graphKey + "]</color>";
+    }
+
+    // "-3.5 mA" ... "0.0 mA" ... "+3.5 mA", one per grid line, bottom to top.
+    private static string[] BuildGridLabels()
+    {
+        int n = Mathf.RoundToInt(2f * GraphRangeUa / GridStepUa) + 1;
+        string[] labels = new string[n];
+        for (int i = 0; i < n; i++)
+            labels[i] = ((-GraphRangeUa + i * GridStepUa) / 1000f).ToString("+0.0;-0.0;0.0") + " mA";
+        return labels;
     }
 
     // Value (uA) -> pixel row; row 0 is the bottom of the texture.
@@ -327,7 +347,32 @@ public class GVSDebugOverlay : MonoBehaviour
             GUI.DrawTexture(lr, Texture2D.whiteTexture);
             GUI.color = old;
             GUI.Label(new Rect(lr.x + 6f, lr.y + 2f, lsz.x, lsz.y), legend, style);
-            GUI.DrawTexture(new Rect(8f, lr.yMax, GraphW * scale, GraphH * scale), graphTex);
+            Rect gr = new Rect(8f, lr.yMax, GraphW * scale, GraphH * scale);
+            GUI.DrawTexture(gr, graphTex);
+            DrawGridLabels(gr, scale);
+        }
+    }
+
+    // mA value next to each grid line, in a dark column to the right of the graph.
+    private void DrawGridLabels(Rect gr, float scale)
+    {
+        int labelSize = Mathf.Max(9, Mathf.RoundToInt(style.fontSize * 0.8f));
+        if (labelStyle == null || labelStyle.fontSize != labelSize)
+            labelStyle = new GUIStyle(GUI.skin.label) { fontSize = labelSize, alignment = TextAnchor.MiddleLeft, wordWrap = false };
+
+        float w = labelStyle.CalcSize(new GUIContent("-3.5 mA")).x + 10f;
+        float h = labelStyle.lineHeight + 2f;
+        Color old = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, 0.6f);
+        GUI.DrawTexture(new Rect(gr.xMax, gr.y, w, gr.height), Texture2D.whiteTexture);
+        GUI.color = old;
+
+        for (int i = 0; i < gridLabels.Length; i++)
+        {
+            float ua = -GraphRangeUa + i * GridStepUa;
+            float centreY = gr.yMax - (Y(ua, GraphRangeUa) + 0.5f) * scale; // texture row 0 is drawn at the bottom
+            labelStyle.normal.textColor = Mathf.Abs(Mathf.Abs(ua) - LimitUa) < 1f ? LimitColour : GridLabelColour;
+            GUI.Label(new Rect(gr.xMax + 5f, centreY - h * 0.5f, w, h), gridLabels[i], labelStyle);
         }
     }
 
