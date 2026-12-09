@@ -42,16 +42,6 @@ struct __attribute__((packed)) GVSPacket {
 };
 static_assert(sizeof(GVSPacket) == 11, "GVSPacket must be exactly 11 bytes");
 
-// ---------------- Hardware mapping: FILL THESE IN FOR YOUR CIRCUIT ----------------
-// NOTE: 0.000805 is 3.3/4096 = VOLTS per DAC count, not microamps, and this constant is not used.
-// The real scaling is map(-3000..3000 -> 0..4095) in writeHardwareTask (~1.465 uA/count,
-// assuming full-scale DAC = exactly +/-3000 uA). Measure that before a person is connected.
-#define UA_PER_DAC_COUNT_CALIBRATED 1
-const float UA_PER_DAC_COUNT = 0.000805;
-const int32_t DAC_ZERO = 2047;  // DAC code that gives 0 uA (mid-scale). Trim after measuring.
-#if !UA_PER_DAC_COUNT_CALIBRATED
-#error "Set UA_PER_DAC_COUNT to your measured value, then set UA_PER_DAC_COUNT_CALIBRATED to 1."
-#endif
 
 // One-time: store DAC_ZERO in the MCP4725's EEPROM so the DAC *powers up* at 0 uA.
 // (With the bipolar mapping, DAC code 0 = full-scale NEGATIVE current.)
@@ -576,7 +566,7 @@ void fakeUnityTask(void* parameter) {
 
 void setup() {
   // 1. Zero the DAC before ANYTHING else. The MCP4725 doesn't reset with the ESP32.
-  bool dacOk = true; //dacZeroAtBoot();
+  bool dacOk = dacZeroAtBoot();
   last_dac_out = dacOk ? DAC_ZERO : -1;
 
   pinMode(ESTOP_PIN, INPUT_PULLUP);
