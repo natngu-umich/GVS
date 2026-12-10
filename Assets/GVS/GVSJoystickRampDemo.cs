@@ -207,7 +207,7 @@ public class GVSJoystickRampDemo : MonoBehaviour
         if (!gvs.hasReceivedPacket)
             measured = "Measured by ESP32: nothing received yet";
         else if (p.command == GVSController.CMD_STOP)
-            measured = "ESP32 sent STOP (e-stop or sleep button): its output is off";
+            measured = "ESP32 sent STOP (e-stop): its output is off";
         else
             // Firmware: real current = Unity's uA x pot fraction, so that is what the sensor should read.
             measured = "Measured by ESP32: " + Signed(p.amplitude) + " µA   (pot " + p.frequency + " %, expect about " +
