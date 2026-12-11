@@ -38,6 +38,8 @@ The system has three parts:
 ---
 
 ## How the system works
+<img width="2048" height="1071" alt="System_Layout" src="https://github.com/user-attachments/assets/b79db0b7-8781-43eb-9ae2-ec4847bc0147" />
+
 ### What Unity does, step by step
 
 1. **Sample the vehicle's motion.** On every physics step, `GVSController` reads the velocity of the
