@@ -9,7 +9,7 @@ The system has three parts:
 
 | Part | What it does | Where it is |
 |---|---|---|
-| **Unity scripts** (C#) | Measure the virtual vehicle's sideways acceleration, turn it into a safe current command, stream it to the stimulator over Bluetooth LE, and show live debug data | [`GVS/`](GVS) |
+| **Unity scripts** (C#) | Measure the virtual vehicle's sideways acceleration, turn it into a safe current command, stream it to the stimulator over Bluetooth LE, and show live debug data | [`unity/`](unity) |
 | **BLE package** (C# + native DLL) | Lets Unity talk to Bluetooth LE devices on Windows | [`adabru.ble_winrt_dll/`](adabru.ble_winrt_dll) |
 | **Stimulator** (ESP32 firmware + PCB) | Receives the command, drives a current pump through a DAC, measures the real current, and enforces its own safety limits | [`firmware/`](firmware), [`kicad/`](kicad), [`ltspice/`](ltspice) |
 
@@ -81,7 +81,7 @@ The system has three parts:
 ## Repository layout
 
 ```
-GVS/                          Unity scripts → copy into your project's Assets/
+unity/                          Unity scripts → copy into your project's Assets/
   GVSController.cs              motion → current pipeline, safety limits, BLE threads, telemetry
   GVSDebugOverlay.cs            on-screen stats and sent-vs-measured current graph (PC monitor only)
 adabru.ble_winrt_dll/         Unity package → copy into your project's Packages/
