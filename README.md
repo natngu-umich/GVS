@@ -11,7 +11,7 @@ The system has three parts:
 |---|---|---|
 | **Unity scripts** (C#) | Measure the virtual vehicle's sideways acceleration, turn it into a safe current command, stream it to the stimulator over Bluetooth LE, and show live debug data | [`unity/`](unity) |
 | **BLE package** (C# + native DLL) | Lets Unity talk to Bluetooth LE devices on Windows | [`adabru.ble_winrt_dll/`](adabru.ble_winrt_dll) |
-| **Stimulator** (ESP32 firmware + PCB) | Receives the command, drives a current pump through a DAC, measures the real current, and enforces its own safety limits | [`firmware/`](firmware), [`kicad/`](kicad), [`ltspice/`](ltspice) |
+| **Stimulator** (ESP32 firmware + PCB) | Receives the command, drives a current pump through a DAC, measures the real current, and enforces its own safety limits | [`firmware/`](firmware), [`kicad/`](kicad), [`ltspice/`](ltspice), [`enclosure/`](enclosure) |
 
 > **Safety first.** This is a student research prototype, not a medical device. Current is hard-limited
 > to **3000 µA (3 mA)**, below the 3.5 mA safety threshold. Always test on a **test resistor** before a
@@ -89,6 +89,7 @@ adabru.ble_winrt_dll/         Unity package → copy into your project's Package
   Plugins/BleWinrtDll.dll       native Windows BLE library (WinRT)
   Runtime/BleApi.cs             C# wrapper for the DLL (patched for this project)
   Runtime/adabru.ble_winrt_dll.asmdef
+enclosure/                    STL files for device enclosure
 firmware/                     ESP32 Arduino sketches (see Firmware)
 kicad/Balance_GVS/            PCB schematic and layout (ESP32, Howland pump, battery and charging)
 ltspice/                      circuit simulations (Howland pump, safety circuit)
